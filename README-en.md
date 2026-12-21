@@ -1,8 +1,10 @@
 <div align="center">
 
-# CF-Server-Monitor
+# CFSM Plus · CF-Server-Monitor
 
 A lightweight multi-server monitoring dashboard built on Cloudflare Workers, D1, and Durable Objects.
+
+This fork adds optional [WebSSH and read-only MCP](docs/operations.md) to the built-in admin panel. Disabled by default; no additional gateway or agent changes are required.
 
 <p>
   <a href="README.md">简体中文</a>
@@ -52,7 +54,7 @@ Security is stricter by design: the Agent only reports metrics one way, does not
 Compared with traditional controller-style monitoring tools, CF-Server-Monitor is designed for low cost, low maintenance, and security-first operation:
 
 - Free hosting: the dashboard, API, database, and realtime push run on Cloudflare and are designed around free-tier limits; the default 60-second reporting interval supports roughly 60 servers, and changing it to 120 seconds can theoretically double that capacity.
-- Safer one-way reporting: no WebSSH, no remote command delivery, and no controller channel; the Agent only reports metrics to the Worker.
+- One-way reporting: the Agent only reports metrics. Optional WebSSH connects directly from the Worker to an explicitly configured SSH service, never through the Agent.
 - Practical feature coverage: realtime metrics, history charts, maps, offline notifications, resource alerts, expiration reminders, theme store, multi-language UI, and mobile support are built in.
 - Dynamic Agent config delivery: ping nodes, collect interval, report interval, network interfaces, traffic reset day, upload/download traffic correction, and similar parameters can be changed from the admin panel and picked up by the Agent later; Worker URL, `API_SECRET`, and the auto-update switch require running the install command again.
 - Non-root installation: Linux systems with `systemd --user` can run the Agent as a regular user, with files stored under `~/.cf-probe/`.
@@ -668,7 +670,7 @@ After upgrading from older versions to versions with GPU, disk IO, packet loss, 
 
 ### Requirements
 
-- Node.js 20+
+- Node.js 22.13+
 - npm
 - Wrangler 4
 

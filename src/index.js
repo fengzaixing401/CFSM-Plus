@@ -2,6 +2,8 @@ import { initDatabase, weeklyCleanup, getMetricsHistory, clearHistory } from './
 import { checkOfflineNodes, checkExpiringServers, checkResourceAlerts } from './services/notification.js';
 import { updateDatabase } from './database/updateDatabase.js';
 import { handleAdminAPI } from './handlers/admin.js';
+import { routeOps } from './ops/router.js';
+import { cleanupOps } from './ops/store.js';
 import { serveFrontend } from './handlers/frontend.js';
 import { handleUpdate, handleWebSocketUpgrade, handleUpdateWebSocketUpgrade } from './handlers/update.js';
 import { handleServerAPI, handleServersAPI } from './handlers/dashboard.js';
@@ -198,6 +200,10 @@ export default {
       return applyCors(response, request, corsAllowedOrigins);
     }
     
+    if (path === '/mcp' || path.startsWith('/mcp/') || path === '/ops' || path.startsWith('/ops/')) {
+      return routeOps(request, env);
+    }
+
     if (method === 'OPTIONS') {
       return createOptionsResponse(request, corsAllowedOrigins);
     }
@@ -489,6 +495,7 @@ export default {
         debug('[Cron] 资源负载告警检测完成');
       }
     } else if (cron === '0 * * * *') {
+      if (env.OPS_ORIGIN) ctx.waitUntil(cleanupOps(env.DB).catch(() => console.warn('Ops cleanup unavailable')));
       if (day === 0 && hour === 0) {
         debug('[Cron] 开始执行每周数据清理任务（表轮换）');
         await weeklyCleanup(env.DB);

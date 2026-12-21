@@ -1,6 +1,6 @@
 # Cloudflare Workers 配置，线上已由deploy.yml接管，这里仅供本地测试
 name = "cf-server-monitor"
-main = "src/index.js"
+main = "src/worker.js"
 compatibility_date = "2024-12-01"
 compatibility_flags = ["nodejs_compat"]
 
@@ -31,6 +31,14 @@ class_name = "MetricsBroadcaster"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["MetricsBroadcaster"]
+
+[[durable_objects.bindings]]
+name = "OPS_TERMINAL"
+class_name = "OpsTerminal"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["OpsTerminal"]
 
 # 开发服务器配置
 [dev]

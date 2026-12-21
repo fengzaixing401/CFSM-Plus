@@ -37,7 +37,8 @@ test('frontend WebSocket closes at its lifetime limit without reconnecting', asy
   const vite = await createServer({
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true }
+    // SSR module loading needs no TLS listener or system certificate installation.
+    server: { middlewareMode: true, https: false }
   })
   const { createLiveSocket, normalizeLiveSocketTimeoutMinutes } = await vite.ssrLoadModule('/src/frontend/utils/api.js')
   const originalWindow = globalThis.window

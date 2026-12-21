@@ -54,6 +54,7 @@
               </option>
             </select>
             <HelpTooltip v-if="isMultipleMode" :text="trans.apiEndpoint" />
+            <button v-if="opsEnabled" class="btn" :disabled="!opsPanel" @click="opsPanel?.open('clients')">运维 · MCP</button>
             <button @click="logout" class="btn btn-red">🚪 {{ trans.logout }}</button>
           </div>
         </div>
@@ -107,7 +108,10 @@
           >{{ trans.donation }}</button>
         </div>
 
+        <OpsPanel v-if="opsEnabled" ref="opsPanel" :servers="servers" />
         <ServerTable
+          :ops-enabled="opsEnabled && !!opsPanel"
+          @ops="(tab, server) => opsPanel?.open(tab, server)"
           v-model:new-server-name="newServerName"
           v-model:new-server-group="newServerGroup"
           :trans="trans"
@@ -610,7 +614,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onScopeDispose, watch, nextTick, inject } from 'vue'
+import { ref, computed, onMounted, onScopeDispose, watch, nextTick, inject, defineAsyncComponent } from 'vue'
 import { startAuthentication, WebAuthnAbortService } from '@simplewebauthn/browser'
 import { useRoute, useRouter } from 'vue-router'
 import TerminalHeader from '../../components/TerminalHeader.vue'
@@ -933,6 +937,10 @@ const getUsageBarPercent = (used, limit) => {
 }
 
 const isMultipleMode = computed(() => hasMultipleApiBases())
+const OpsPanel = defineAsyncComponent(() => import('./components/OpsPanel.vue'))
+const opsPanel = ref(null)
+const opsEnabled = document.querySelector('meta[name="cfsm-ops"]')?.content === 'enabled' &&
+  !isMultipleMode.value && getApiBases()[0] === window.location.origin
 const apiBases = getApiBases()
 const normalizeApiIndex = (value) => {
   const index = parseInt(value, 10)

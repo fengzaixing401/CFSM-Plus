@@ -1,0 +1,165 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { buildSync } from 'esbuild';
+import { Miniflare } from 'miniflare';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { generateToken } from '../src/middleware/auth.js';
+import { hashPassword } from '../src/utils/common.js';
+import { initDatabase, weeklyCleanup } from '../src/database/schema.js';
+
+// Exercise the Worker/DO boundary in workerd. Never send an SSH auth frame:
+// TCP and PTY behavior is covered separately against a loopback-only SSH fixture.
+test(
+  'workerd: scoped SDK client, one-use WebSocket upgrade and immediate lock',
+  { timeout: 30000 },
+  async (t) => {
+    const origin = 'https://ops.example.org';
+    const password = crypto.randomUUID();
+    const sys = { jwt_secret: crypto.randomUUID(), auto_discovery: 'true', servers_optimized: 'true' };
+    const bindings = {
+      API_SECRET: crypto.randomUUID(),
+      OPS_ORIGIN: origin,
+      OPS_PASSWORD_HASH: await hashPassword(password),
+    };
+    const script = process.env.CFSM_WORKER_BUNDLE
+      ? readFileSync(process.env.CFSM_WORKER_BUNDLE, 'utf8')
+      : buildSync({
+          entryPoints: ['src/worker.js'],
+          format: 'esm',
+          bundle: true,
+          platform: 'browser',
+          external: ['cloudflare:sockets', 'node:*'],
+          write: false,
+        }).outputFiles[0].text;
+    const mf = new Miniflare({
+      modules: true,
+      script,
+      bindings,
+      compatibilityDate: '2024-12-01',
+      compatibilityFlags: ['nodejs_compat'],
+      d1Databases: ['DB'],
+      durableObjects: {
+        OPS_TERMINAL: { className: 'OpsTerminal', useSQLite: true },
+        METRICS_BROADCASTER: { className: 'MetricsBroadcaster', useSQLite: true },
+      },
+    });
+    t.after(() => mf.dispose());
+    const db = await mf.getD1Database('DB');
+    await initDatabase(db);
+    await db.prepare("UPDATE settings SET value=? WHERE key='site_options'").bind(JSON.stringify(sys)).run();
+    const sampleTime = Date.now() - 3000;
+    const report = await mf.dispatchFetch(origin + '/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: '',
+        secret: bindings.API_SECRET,
+        name: 'discovered',
+        metrics: { timestamp: sampleTime, cpu: '12.5', load_avg: '0,50 0,40 0,30' },
+      }),
+    });
+    assert.equal(report.status, 200);
+    const server = report.headers.get('X-CFSM-Server-Id');
+    assert.ok(server);
+    assert.equal(
+      (await db.prepare('SELECT timestamp FROM metrics_history WHERE server_id=?').bind(server).first())
+        .timestamp,
+      sampleTime
+    );
+    const headers = {
+      Origin: origin,
+      Cookie: `cfsm_auth=${encodeURIComponent(await generateToken(bindings, sys))}`,
+    };
+    const post = (action, data = {}) =>
+      mf.dispatchFetch(origin + '/ops/' + action, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    const unlocked = await post('unlock', { password });
+    assert.equal(unlocked.status, 200);
+    headers.Cookie += '; ' + unlocked.headers.get('Set-Cookie').split(';')[0];
+    headers['X-Ops-CSRF'] = (await unlocked.json()).csrf;
+    const { token } = await (await post('issue', { name: 'SDK', servers: [server], days: 1 })).json();
+    const client = new Client({ name: 'cfsm-test', version: '1' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        fetch: (url, init) => mf.dispatchFetch(String(url), init),
+      })
+    );
+    try {
+      assert.equal((await client.listTools()).tools.length, 3);
+      const call = async (name, args = {}) =>
+        (await client.callTool({ name, arguments: args })).structuredContent;
+      const checkSample = async () => {
+        const list = await call('hosts_list');
+        assert.equal(list.hosts[0].name, server);
+        assert.equal(list.hosts[0].timestamp, sampleTime);
+        assert.equal((await call('monitor_overview')).online, 1);
+        const status = await call('host_status', { host: server });
+        assert.equal(status.cpu, 12.5);
+        assert.deepEqual(status.load_avg, [0.5, 0.4, 0.3]);
+      };
+      await checkSample();
+      assert.equal((await weeklyCleanup(db)).success, true);
+      await checkSample();
+      const second = await mf.dispatchFetch(origin + '/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: server,
+          secret: bindings.API_SECRET,
+          metrics: { timestamp: Date.now(), cpu: '17.5' },
+        }),
+      });
+      assert.equal(second.status, 200);
+      assert.equal((await call('host_status', { host: server })).cpu, 17.5);
+    } finally {
+      await client.close();
+    }
+
+    assert.equal(
+      (
+        await post('configure', {
+          server,
+          host: '1.2.3.4',
+          port: 22,
+          username: 'test',
+          fingerprint: 'SHA256:' + 'A'.repeat(43),
+        })
+      ).status,
+      200
+    );
+    const { ticket } = await (await post('ticket', { server })).json();
+    assert.match(ticket, /^[a-f0-9]{64}$/);
+    const upgrade = (originHeader = origin, key = ticket) =>
+      mf.dispatchFetch(origin + '/ops/ws', {
+        headers: {
+          Cookie: headers.Cookie,
+          Origin: originHeader,
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Protocol': `cfsm.v1, ${key}`,
+        },
+      });
+    assert.equal((await upgrade('https://other.example.org')).status, 403);
+    const res = await upgrade();
+    assert.equal(res.status, 101);
+    assert.equal(res.headers.get('Sec-WebSocket-Protocol'), 'cfsm.v1');
+    const ws = res.webSocket;
+    const closed = new Promise((resolve) => ws.addEventListener('close', resolve, { once: true }));
+    ws.accept();
+    assert.equal((await upgrade()).status, 403);
+    for (let n = 1; n < 3; n++) {
+      const next = await (await post('ticket', { server })).json();
+      const connection = await upgrade(origin, next.ticket);
+      assert.equal(connection.status, 101);
+      connection.webSocket.accept();
+    }
+    assert.equal((await post('ticket', { server })).status, 429);
+    assert.equal((await post('lock')).status, 200);
+    assert.equal((await closed).reason, 'revoked');
+  }
+);

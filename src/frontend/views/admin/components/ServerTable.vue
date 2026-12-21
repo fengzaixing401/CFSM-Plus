@@ -158,6 +158,10 @@
             <td>
               <div class="action-group">
                 <div class="action-btns">
+                  <template v-if="opsEnabled">
+                    <button class="btn btn-icon" aria-label="运维配置" title="运维配置" @click="$emit('ops', 'host', server)">⚙</button>
+                    <button class="btn btn-icon btn-green" aria-label="打开终端" title="打开终端" @click="$emit('ops', 'terminal', server)">&gt;_</button>
+                  </template>
                   <button @click="$emit('copy-cmd', server.id)" class="btn btn-icon btn-green" :aria-label="trans.copy">{{ copiedServerId === server.id ? '✅' : '📋' }}</button>
                   <button @click="$emit('edit', server)" class="btn btn-icon btn-blue" :aria-label="trans.edit">✏️</button>
                   <button @click="$emit('delete', server.id)" class="btn btn-icon btn-red" :aria-label="trans.delete">🗑️</button>
@@ -181,6 +185,7 @@ import OsIcon from '../../../components/OsIcon.vue'
 import HelpTooltip from '../../../components/HelpTooltip.vue'
 
 const props = defineProps({
+  opsEnabled: Boolean,
   trans: { type: Object, required: true },
   servers: { type: Array, default: () => [] },
   selectedServers: { type: Array, default: () => [] },
@@ -200,7 +205,7 @@ const newServerGroup = defineModel('newServerGroup', { type: String, default: ''
 const emit = defineEmits([
   'add-server', 'auto-discovery-cmd', 'batch-edit', 'batch-delete', 'toggle-select-all', 'refresh-cache', 'select-all',
   'drag-start', 'drop', 'toggle-server', 'copy-note',
-  'copy-spec', 'copy-cmd', 'edit', 'delete'
+  'copy-spec', 'copy-cmd', 'edit', 'delete', 'ops'
 ])
 
 const POINTER_DRAG_THRESHOLD = 6

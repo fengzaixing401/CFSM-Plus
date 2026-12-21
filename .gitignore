@@ -15,6 +15,8 @@ pnpm-lock.yaml
 # 环境变量
 .env
 .env.local
+.dev.vars
+.dev.vars.*
 .env.*.local
 
 # IDE

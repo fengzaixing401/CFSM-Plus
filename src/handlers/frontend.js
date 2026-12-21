@@ -13,6 +13,7 @@ import {
   injectApiBase
 } from '../utils/csp.js';
 import { checkAuth } from '../middleware/auth.js';
+import { opsOrigin, opsEnabled } from '../ops/router.js';
 
 const IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const PREVIEW_COOKIE = 'cfsm_theme_preview';
@@ -497,6 +498,22 @@ function shouldUseBuiltinFrontend(path) {
 export async function serveFrontend(request, env, settings = null) {
   const url = new URL(request.url);
   const path = url.pathname;
+
+  // Trust is bound to an exact origin, including when ops is being disabled.
+  // Never run theme HTML, custom headers, backgrounds or scripts on that origin.
+  if (opsOrigin(url,env)) {
+    if (url.searchParams.has('theme_url')) return new Response(null,{status:403});
+    if (path.startsWith('/assets/')) return new Response(null,{status:404});
+    const html = (await loadFrontendFiles(env))['dashboard.html'];
+    if (!html) return new Response('Frontend unavailable',{status:503});
+    const trusted = injectApiBase(stripCspMeta(html),[url.origin]);
+    const content = opsEnabled(url,env) ? insertBeforeHeadClose(trusted,'<meta name="cfsm-ops" content="enabled">') : trusted;
+    return new Response(content,{headers:{
+      'Content-Type':'text/html;charset=UTF-8', 'X-Content-Type-Options':'nosniff',
+      'Cache-Control':'no-store', 'X-Frame-Options':'DENY', 'Referrer-Policy':'no-referrer',
+      'Content-Security-Policy':buildCspHeader({trustedOps:true,apiDomains:[`wss://${url.host}`]})
+    }});
+  }
 
   if (!settings) {
     settings = await loadSettings(env.DB);

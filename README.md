@@ -1,8 +1,10 @@
 <div align="center">
 
-# CF-Server-Monitor
+# CFSM Plus · CF-Server-Monitor
 
 基于 Cloudflare Workers、D1 和 Durable Objects 的轻量级多服务器监控面板。
+
+**本分支新增可选的 [WebSSH 和只读 MCP](docs/operations.md)**。在内置后台按主机配置终端或授权监控读取，默认关闭，不需要额外网关，不改探针。
 
 <p>
   <a href="README.md">简体中文</a>
@@ -52,7 +54,7 @@ CF-Server-Monitor 是一个部署在 Cloudflare Workers 上的服务器监控系
 相比传统主控式探针，CF-Server-Monitor 更适合低成本、低维护和安全优先的监控场景：
 
 - 免费托管：面板、API、数据库和实时推送都运行在 Cloudflare 上，按免费额度友好设计；默认 60 秒上报间隔可支持约 60 台服务器，改为 120 秒后理论上可翻倍。
-- 单向上报更安全：没有 WebSSH、没有远程命令下发、没有主控通道；Agent 只向 Worker 上报指标。
+- 单向上报：Agent 只向 Worker 上报指标，不承载 WebSSH、远程命令下发或主控通道。可选终端由 Worker 独立连接 SSH 服务。
 - 功能覆盖完整：实时指标、历史图表、地图展示、离线通知、资源告警、到期提醒、主题商店、多语言和移动端适配都已内置。
 - 参数动态下发：后台可修改 Ping 节点、采集间隔、HTTP 上报间隔、WSS 上报间隔、统计网卡、流量重置日、上下行流量校正等参数，Agent 后续自动拉取并生效；Worker 地址、`API_SECRET` 和自动更新开关变更需要重新执行安装命令。
 - 支持非 root 安装：支持 `systemd --user` 的 Linux 可使用普通用户安装，探针文件写入 `~/.cf-probe/`。
@@ -667,7 +669,7 @@ Go 版本和旧 Shell / PowerShell 版本卸载脚本只清理各自安装的服
 
 ### 环境要求
 
-- Node.js 20+
+- Node.js 22.13+
 - npm
 - Wrangler 4
 

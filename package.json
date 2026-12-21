@@ -12,7 +12,8 @@
     "build:frontend": "node scripts/build.js",
     "build:github-page": "node scripts/build-github-page.js",
     "test": "node --test test/auto-discovery.test.js test/admin-usage.test.js test/cron-notification.test.js test/dashboard-latency-window.test.js test/frontend-admin-entry-url.test.js test/frontend-api-base.test.js test/frontend-live-socket.test.js test/frontend-instance-command.test.js test/latest-metrics-all.test.js test/latest-timestamps.test.js test/metrics-broadcaster-agent-config.test.js test/notification-language.test.js test/serverchan-notification.test.js test/traffic-alert.test.js test/server-detail-cache.test.js test/server-insert-sql.test.js test/import-export-settings.test.js test/server-backup-format.test.js test/update-payload-limit.test.js test/update-request-ip.test.js test/user-agent.test.js test/app-password.test.js test/i18n-locales.test.js test/i18n-runtime.test.js test/passkey-errors.test.js test/passkey-manager.test.js test/passkey-login-options.test.js test/passkey-login-config.test.js test/passkey-security.test.js test/passkey-initialization.test.js test/passkey-rate.test.js test/passkey-rate-d1.test.js",
-    "test:all": "npm run test && npm run test:agent-config && npm run test:history-query",
+    "test:all": "npm run test && npm run test:agent-config && npm run test:history-query && npm run test:ops",
+    "test:ops": "node --test test/ops.test.js test/ops-terminal.test.js test/ops-ui.test.js test/ops-runtime.test.js",
     "test:agent-config": "node test/agent-config.js",
     "test:history-query": "node --test test/history-query.test.js",
     "preview": "vite preview"
@@ -28,21 +29,29 @@
   "license": "MIT",
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.0",
+    "esbuild": "0.27.4",
     "fs-extra": "^11.3.5",
     "miniflare": "^5.20260801.1-alpha",
+    "ssh2": "1.17.0",
     "vite": "^6.0.0",
     "vite-plugin-mkcert": "^2.1.0",
     "wrangler": "^4.0.0"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@simplewebauthn/browser": "^13.2.2",
     "@simplewebauthn/server": "^13.3.3",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "chart.js": "^4.4.0",
     "cloudflare-smtp": "^0.1.2",
+    "cloudssh": "https://codeload.github.com/newbietan/CloudSSH/tar.gz/3341fd76e58743cbd5ccf2976e685ce5630d6840",
+    "ipaddr.js": "2.5.0",
     "vue": "^3.4.0",
-    "vue-router": "^4.4.0"
+    "vue-router": "^4.4.0",
+    "zod": "4.6.7"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   }
 }

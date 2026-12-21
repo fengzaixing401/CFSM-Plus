@@ -65,11 +65,13 @@ export function buildApiDomainsWithWs(rawApiDomains) {
   return domains;
 }
 
-export function buildCspHeader({ staticDomains = [], apiDomains = [] } = {}) {
+export function buildCspHeader({ staticDomains = [], apiDomains = [], trustedOps = false } = {}) {
   const imgSources = ["'self'", TURNSTILE_DOMAIN, RAW_GITHUB_DOMAIN, ...staticDomains, 'data:'];
   return [
     buildDirective('default-src', ["'self'"]),
-    buildDirective('script-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...staticDomains]),
+    buildDirective('script-src', trustedOps
+      ? ["'self'", TURNSTILE_DOMAIN]
+      : ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, INSIGHTS_DOMAIN, ...staticDomains]),
     buildDirective('style-src', ["'self'", "'unsafe-inline'", TURNSTILE_DOMAIN, FONTS_API_DOMAIN, ...staticDomains]),
     buildDirective('img-src', imgSources),
     buildDirective('media-src', imgSources),
