@@ -135,13 +135,13 @@ test(
     );
     const { ticket } = await (await post('ticket', { server })).json();
     assert.match(ticket, /^[a-f0-9]{64}$/);
-    const upgrade = (originHeader = origin, key = ticket) =>
+    const upgrade = (originHeader = origin, key = ticket, protocol = 'cfsm.v1') =>
       mf.dispatchFetch(origin + '/ops/ws', {
         headers: {
           Cookie: headers.Cookie,
           Origin: originHeader,
           Upgrade: 'websocket',
-          'Sec-WebSocket-Protocol': `cfsm.v1, ${key}`,
+          'Sec-WebSocket-Protocol': `${protocol}, ${key}`,
         },
       });
     assert.equal((await upgrade('https://other.example.org')).status, 403);
@@ -152,14 +152,26 @@ test(
     const closed = new Promise((resolve) => ws.addEventListener('close', resolve, { once: true }));
     ws.accept();
     assert.equal((await upgrade()).status, 403);
-    for (let n = 1; n < 3; n++) {
+    const fileTicket = async () => (await (await post('files-ticket', { server })).json()).ticket;
+    const wrong = await fileTicket();
+    assert.equal((await upgrade(origin, wrong)).status, 403);
+    assert.equal((await upgrade(origin, wrong, 'cfsm.sftp.v1')).status, 403);
+    const files = await upgrade(origin, await fileTicket(), 'cfsm.sftp.v1');
+    assert.equal(files.status, 101);
+    assert.equal(files.headers.get('Sec-WebSocket-Protocol'), 'cfsm.sftp.v1');
+    const fileClosed = new Promise((resolve) => files.webSocket.addEventListener('close', resolve));
+    files.webSocket.accept();
+    {
       const next = await (await post('ticket', { server })).json();
       const connection = await upgrade(origin, next.ticket);
       assert.equal(connection.status, 101);
       connection.webSocket.accept();
     }
     assert.equal((await post('ticket', { server })).status, 429);
+    assert.equal((await post('files-ticket', { server })).status, 429);
     assert.equal((await post('lock')).status, 200);
     assert.equal((await closed).reason, 'revoked');
+    assert.equal((await fileClosed).reason, 'revoked');
+    assert.equal((await post('files-ticket', { server })).status, 401);
   }
 );

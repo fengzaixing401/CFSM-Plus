@@ -41,6 +41,21 @@ export class OpsTerminal {
     return host;
   }
 
+  fileHooks(sid, host) {
+    const check = async () => {
+      if ((await this.target(sid, host.server))?.version !== host.version) throw new Error('revoked');
+    };
+    const finish = (action, outcome) => audit(this.db, 'admin', 'files.' + action, host.server, outcome);
+    return {
+      check,
+      async start(action) {
+        await check();
+        await finish(action, 'started');
+      },
+      finish,
+    };
+  }
+
   async fetch(req) {
     const path = new URL(req.url).pathname;
     const sid = req.headers.get('X-Session');
@@ -67,11 +82,12 @@ export class OpsTerminal {
     const [client, ws] = Object.values(new WebSocketPair());
     ws.accept();
     const entry = { server: host.server };
-    const bridge = createBridge(ws, host, this.connect, this.SSHSession, (reason) => {
+    const onClose = (reason) => {
       clearInterval(entry.check);
       this.active.delete(entry);
       this.ctx.waitUntil(audit(this.db, 'admin', purpose + '.close', host.server, reason));
-    });
+    };
+    const bridge = createBridge(ws, host, this.connect, this.SSHSession, onClose, this.fileHooks(sid, host));
     entry.bridge = bridge;
     this.active.add(entry);
     try {
@@ -94,7 +110,7 @@ export class OpsTerminal {
       }
     }, 20000);
     ws.addEventListener('message', (event) => {
-      void bridge.receive(event.data);
+      this.ctx.waitUntil(bridge.receive(event.data));
     });
     ws.addEventListener('close', () => bridge.close());
     ws.addEventListener('error', () => bridge.close('transport_error'));

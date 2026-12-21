@@ -23,6 +23,37 @@ export function validTarget({ host, port, username, fingerprint }) {
 
 const size = (n) => Number.isInteger(n) && n > 0 && n <= 1000;
 
+// The caller chooses the channel type. Never spread browser-controlled properties
+// into the connection config or the upstream session options.
+export function pinnedSession(SSHSession, client, socket, target, auth, shell) {
+  return new SSHSession(
+    client,
+    socket,
+    {
+      host: target.host,
+      port: target.port,
+      username: target.username,
+      expectedFingerprint: target.fingerprint,
+      authMethod: auth.method,
+      password: auth.method === 'password' ? auth.credential : '',
+      privateKey: auth.method === 'publickey' ? auth.credential : undefined,
+      cols: shell?.cols,
+      rows: shell?.rows,
+    },
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      openShellOnAuth: Boolean(shell),
+      allowHostKeyMutation: false,
+      allowKeyboardInteractive: false,
+      idleTimeoutMs: 0,
+    }
+  );
+}
+
 // No generic string forwarding: the upstream session accepts additional Agent,
 // SFTP and sharing commands which are not part of this terminal's protocol.
 export function terminalBridge(ws, target, connect, SSHSession, onClose = () => {}) {
@@ -114,31 +145,7 @@ export function terminalBridge(ws, target, connect, SSHSession, onClose = () => 
       ) {
         socket = connect({ hostname: target.host, port: target.port });
         socket.closed?.catch(() => close('remote_closed'));
-        session = new SSHSession(
-          client,
-          socket,
-          {
-            host: target.host,
-            port: target.port,
-            username: target.username,
-            expectedFingerprint: target.fingerprint,
-            authMethod: method,
-            password: method === 'password' ? credential : '',
-            privateKey: method === 'publickey' ? credential : undefined,
-            cols,
-            rows,
-          },
-          false,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          {
-            allowHostKeyMutation: false,
-            allowKeyboardInteractive: false,
-            idleTimeoutMs: 0,
-          }
-        );
+        session = pinnedSession(SSHSession, client, socket, target, { method, credential }, { cols, rows });
         return await session.startHandshake();
       }
       if (ready && type === 'resize' && size(cols) && size(rows)) {
