@@ -22,20 +22,20 @@ export class OpsTerminal {
       .first();
   }
 
-  async issue(sid, server) {
+  async issue(sid, server, purpose = 'terminal') {
     const host = await this.target(sid, server);
     if (!host || !validTarget(host)) return deny(403, 'not_configured');
     for (const [key, ticket] of this.tickets) if (ticket.expires <= Date.now()) this.tickets.delete(key);
     if (this.tickets.size >= 6 || this.active.size >= 3) return deny(429, 'terminal_limit');
     const ticket = randomKey();
-    this.tickets.set(ticket, { sid, server, version: host.version, expires: Date.now() + 30000 });
+    this.tickets.set(ticket, { sid, server, purpose, version: host.version, expires: Date.now() + 30000 });
     return reply({ ticket, version: host.version });
   }
 
-  async consume(sid, key) {
+  async consume(sid, key, purpose = 'terminal') {
     const ticket = this.tickets.get(key);
     this.tickets.delete(key); // consume before any await, including failure paths
-    if (!ticket || ticket.sid !== sid || ticket.expires <= Date.now()) return deny();
+    if (!ticket || ticket.sid !== sid || ticket.purpose !== purpose || ticket.expires <= Date.now()) return deny();
     const host = await this.target(sid, ticket.server);
     if (!host || host.version !== ticket.version || !validTarget(host)) return deny();
     return host;
@@ -53,22 +53,29 @@ export class OpsTerminal {
       return reply({ ok: true });
     }
     if (path === '/ticket') return this.issue(sid, server);
+    if (path === '/files-ticket' && this.fileBridge) return this.issue(sid, server, 'files');
     if (path !== '/ws' || req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return deny();
-    const host = await this.consume(sid, req.headers.get('X-Ticket'));
+    const protocol = req.headers.get('Sec-WebSocket-Protocol');
+    if (!['cfsm.v1', 'cfsm.sftp.v1'].includes(protocol)) return deny();
+    const files = protocol === 'cfsm.sftp.v1';
+    const purpose = files ? 'files' : 'terminal';
+    const createBridge = files ? this.fileBridge : terminalBridge;
+    if (!createBridge) return deny();
+    const host = await this.consume(sid, req.headers.get('X-Ticket'), purpose);
     if (host instanceof Response) return host;
     if (this.active.size >= 3) return deny(429, 'terminal_limit');
     const [client, ws] = Object.values(new WebSocketPair());
     ws.accept();
     const entry = { server: host.server };
-    const bridge = terminalBridge(ws, host, this.connect, this.SSHSession, (reason) => {
+    const bridge = createBridge(ws, host, this.connect, this.SSHSession, (reason) => {
       clearInterval(entry.check);
       this.active.delete(entry);
-      this.ctx.waitUntil(audit(this.db, 'admin', 'terminal.close', host.server, reason));
+      this.ctx.waitUntil(audit(this.db, 'admin', purpose + '.close', host.server, reason));
     });
     entry.bridge = bridge;
     this.active.add(entry);
     try {
-      await audit(this.db, 'admin', 'terminal.open', host.server);
+      await audit(this.db, 'admin', purpose + '.open', host.server);
       // A disconnect or config update can arrive while the audit write is pending.
       const current = await this.target(sid, host.server);
       if (current?.version !== host.version || !this.active.has(entry)) {
@@ -94,7 +101,7 @@ export class OpsTerminal {
     return new Response(null, {
       status: 101,
       webSocket: client,
-      headers: { 'Sec-WebSocket-Protocol': 'cfsm.v1' },
+      headers: { 'Sec-WebSocket-Protocol': protocol },
     });
   }
 }

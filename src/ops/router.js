@@ -135,7 +135,7 @@ async function manage(req, env, path, data, session) {
     });
   }
   if (path === '/ops/issue') return issue(db, data);
-  if (['/ops/configure', '/ops/remove', '/ops/ticket'].includes(path)) {
+  if (['/ops/configure', '/ops/remove', '/ops/ticket', '/ops/files-ticket'].includes(path)) {
     const { server, host, port, username, fingerprint } = data;
     const fields =
       path === '/ops/configure' ? ['server', 'host', 'port', 'username', 'fingerprint'] : ['server'];
@@ -147,6 +147,7 @@ async function manage(req, env, path, data, session) {
       return deny(400, 'invalid_target');
     }
     if (path === '/ops/ticket') return terminalRequest(env, session.sid, 'ticket', server);
+    if (path === '/ops/files-ticket') return terminalRequest(env, session.sid, 'files-ticket', server);
     if (!(await db.prepare('SELECT 1 FROM servers WHERE id=?').bind(server).first()))
       return deny(404, 'not_found');
     if (path === '/ops/configure') {
@@ -205,9 +206,9 @@ export async function routeOps(req, env) {
     if (!session) return deny(401, 'unlock_required');
     if (upgrade) {
       const protocols = req.headers.get('Sec-WebSocket-Protocol') || '';
-      const match = /^cfsm\.v1,\s*([a-f0-9]{64})$/.exec(protocols);
+      const match = /^(cfsm\.(?:sftp\.)?v1),\s*([a-f0-9]{64})$/.exec(protocols);
       if (!match) return deny();
-      return await terminalRequest(env, session.sid, 'ws', null, match[1]);
+      return await terminalRequest(env, session.sid, 'ws', null, match[2], match[1]);
     }
     if ((await digest(req.headers.get('X-Ops-CSRF') || '')) !== session.csrf) return deny();
     return await manage(req, env, path, data, session);

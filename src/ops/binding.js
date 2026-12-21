@@ -2,7 +2,7 @@ import { deny } from './store.js';
 
 // The DO receives only server-side identifiers. Do not forward browser headers,
 // admin cookies or the MCP bearer token to a terminal.
-export function terminalRequest(env, sid, path, server, ticket) {
+export function terminalRequest(env, sid, path, server, ticket, protocol = 'cfsm.v1') {
   const binding = env.OPS_TERMINAL;
   if (!binding) return deny(503, 'terminal_unavailable');
   const headers = new Headers({ 'X-Session': sid });
@@ -10,7 +10,7 @@ export function terminalRequest(env, sid, path, server, ticket) {
   if (server && !batch) headers.set('X-Server', server);
   if (ticket) {
     headers.set('Upgrade', 'websocket');
-    headers.set('Sec-WebSocket-Protocol', 'cfsm.v1');
+    headers.set('Sec-WebSocket-Protocol', protocol);
     headers.set('X-Ticket', ticket);
   }
   const init = batch ? { headers, method: 'POST', body: JSON.stringify(server) } : { headers };

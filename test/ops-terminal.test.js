@@ -57,6 +57,14 @@ test('ticket is one-time, bound to active login and exact target version', async
     .run();
   const obj = new OpsTerminal({}, env);
   const issue = () => obj.issue(sid, host.server);
+  const files = async () => (await obj.issue(sid, host.server, 'files')).json();
+  const wrong = await files();
+  assert.equal((await obj.consume(sid, wrong.ticket)).status, 403);
+  assert.equal((await obj.consume(sid, wrong.ticket, 'files')).status, 403, 'mismatch consumes the ticket');
+  assert.equal((await obj.consume(sid, (await (await issue()).json()).ticket, 'files')).status, 403);
+  const fileTicket = await files();
+  assert.equal((await obj.consume(sid, fileTicket.ticket, 'files')).server, host.server);
+  assert.equal((await obj.consume(sid, fileTicket.ticket, 'files')).status, 403);
   const { ticket, version } = await (await issue()).json();
   assert.equal(
     version,
