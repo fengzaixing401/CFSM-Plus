@@ -42,3 +42,6 @@ Thumbs.db
 # Cloudflare Workers
 .wrangler/
 dist/
+
+# Local Git worktrees
+.worktrees/
