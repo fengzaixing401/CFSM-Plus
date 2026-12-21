@@ -13,7 +13,7 @@ export class FileError extends Error {}
 
 function validName(name) {
   return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' &&
-    !/[/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffd\ud800-\udfff]/u.test(name) &&
+    !/[/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufeff\ufffd\ud800-\udfff]/u.test(name) &&
     encoder.encode(name).length <= 255;
 }
 
@@ -42,6 +42,7 @@ async function resolve(sftp, parts, type) {
       if (response[0] !== SSH_FXP_STATUS) throw new FileError('exists');
       if (sftp.parseStatusResponse(response).code !== SSH_FX_NO_SUCH_FILE) throw new FileError('denied');
     } else {
+      if (response[0] === SSH_FXP_STATUS) throw new FileError('denied');
       const attrs = sftp.parseAttrsResponse(response);
       const expected = last && type === 'download' ? 'file' : 'dir';
       if (kind(attrs.permissions) !== expected) throw new FileError('blocked');
@@ -56,7 +57,9 @@ async function download(sftp, handle, size, io) {
   let bytes = 0;
   while (bytes < size) {
     const length = Math.min(CHUNK, size - bytes);
-    const block = sftp.parseDataResponse(await sftp.readFile(handle, bytes, length));
+    const response = await sftp.readFile(handle, bytes, length);
+    if (response[0] === SSH_FXP_STATUS) throw new FileError('changed');
+    const block = sftp.parseDataResponse(response);
     if (!block.length || block.length > length) throw new FileError('changed');
     bytes += block.length;
     await io.exchange(block, bytes);
@@ -89,6 +92,11 @@ export async function transfer(session, msg, io) {
     const target = await resolve(sftp, parts, type);
     await io.check(); // recheck after remote path lookups, immediately before opening
     if (type === 'list') {
+      // The pinned client decodes each filename separately. Its default decoder
+      // strips a leading BOM, aliasing two distinct names. Preserve it so the
+      // validator can reject it; fail closed if the dependency changes shape.
+      if (!(sftp.textDecoder instanceof TextDecoder)) throw new Error('incompatible_sftp');
+      sftp.textDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
       const { entries, truncated } = await mcpList(sftp, target.path, 500);
       const safe = entries.filter((item) => validName(item.name));
       return {
@@ -100,7 +108,9 @@ export async function transfer(session, msg, io) {
     if (!validSize(size)) throw new FileError('size_limit');
     // The existence check is for feedback only: EXCL is the actual overwrite guard.
     const flags = writing ? SSH_FXF_WRITE | SSH_FXF_CREAT | SSH_FXF_EXCL : SSH_FXF_READ;
-    const handle = sftp.parseHandleResponse(await sftp.openFile(target.path, flags, writing ? 0o600 : undefined));
+    const opened = await sftp.openFile(target.path, flags, writing ? 0o600 : undefined);
+    if (opened[0] === SSH_FXP_STATUS) throw new FileError('open_failed');
+    const handle = sftp.parseHandleResponse(opened);
     try {
       if (writing) await upload(sftp, handle, size, io);
       else await download(sftp, handle, size, io);

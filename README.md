@@ -4,7 +4,7 @@
 
 基于 Cloudflare Workers、D1 和 Durable Objects 的轻量级多服务器监控面板。
 
-**本分支新增可选的 [WebSSH 和只读 MCP](docs/operations.md)**。在内置后台按主机配置终端或授权监控读取，默认关闭，不需要额外网关，不改探针。
+**本分支新增可选的 [WebSSH、SFTP 和只读 MCP](docs/operations.md)**。在内置后台按主机连接终端、浏览与传输小文件，或单独授权监控读取。默认关闭，不需要额外网关，不改探针。
 
 <p>
   <a href="README.md">简体中文</a>

@@ -103,14 +103,17 @@ export function fileBridge(ws, target, connect, SSHSession, onClose, hooks) {
       if (closed) throw new Error('closed');
       result = await transfer(session, msg, { send, exchange, check });
     } catch (err) {
-      result = { type: 'error', code: err instanceof FileError ? err.message : 'transfer_failed' };
+      // Only expected application errors can safely return to the idle state.
+      // Transport EOF, malformed responses and uncertain closes are terminal.
+      if (err instanceof FileError) result = { type: 'error', code: err.message };
     }
-    const outcome = closed ? 'interrupted' : result.code || 'ok';
+    const outcome = closed || !result ? 'interrupted' : result.code || 'ok';
     try {
       await hooks.finish(type, outcome);
     } catch {
       return close('audit_failed');
     }
+    if (!result) return close('transfer_interrupted');
     complete(result);
   }
 

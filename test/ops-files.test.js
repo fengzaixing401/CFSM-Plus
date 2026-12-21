@@ -70,7 +70,8 @@ async function fixture(t) {
           if (listed) return s.status(id, 1);
           listed = true;
           const rows = handle.toString() === '.'
-            ? [['sub', 0o40700], ['existing', 0o100600], ['link', 0o120777], ['../invalid', 0o100644]]
+            ? [['sub', 0o40700], ['existing', 0o100600], ['link', 0o120777], ['../invalid', 0o100644],
+                ['\ufeffexisting', 0o100600]]
             : Array.from({ length: 505 }, (_, i) => ['f' + i, 0o100600]);
           s.name(id, rows.map(([filename, mode]) => ({ filename, longname: filename, attrs: { mode, size: 8 } })));
         });
@@ -84,6 +85,7 @@ async function fixture(t) {
         s.on('WRITE', (id, handle, offset, data) => {
           const path = handle.toString();
           calls.writes.push(data.length);
+          if (path === './lost') return s.end();
           if (offset !== files.get(path).length) return s.status(id, 4);
           files.set(path, Buffer.concat([files.get(path), data]));
           s.status(id, 0);
@@ -136,6 +138,92 @@ async function fixture(t) {
 
 const upload = (path, size) => ({ type: 'upload', path, size, confirmed: true });
 const local = { timeout: 15000 };
+test('local SFTP: stream EOF while waiting for WRITE closes and audits the interrupted operation', local, async (t) => {
+  const { start, db, calls } = await fixture(t);
+  const c = start();
+  await c.login();
+  assert.equal((await c.request(upload('lost', 3))).type, 'ack');
+  assert.deepEqual(await c.request(Buffer.from('xyz')), { type: 'closed', reason: 'transfer_interrupted' });
+  assert.equal((await db.prepare(`SELECT outcome FROM ops_audit WHERE event='files.upload'
+    ORDER BY rowid DESC LIMIT 1`).first()).outcome, 'interrupted');
+  assert.deepEqual(calls.writes, [3]);
+});
+test('browser transfer: full round trip through SSH/SFTP including progress and empty files', local, async (t) => {
+  const { createTransfer } = await import('../src/frontend/views/admin/components/fileTransfer.js');
+  const { start } = await fixture(t);
+  const { login, send, receive } = start();
+  assert.equal((await login()).type, 'ready');
+  const progress = [];
+  const client = createTransfer((msg) => send(msg instanceof ArrayBuffer ? Buffer.from(msg) : msg),
+    (bytes, size) => progress.push([bytes, size]));
+  for (const size of [0, 65538]) {
+    const bytes = new Uint8Array(size).fill(219);
+    const path = 'sub/test-' + size;
+    client.upload(path, new Blob([bytes]));
+    let done;
+    while (!done) done = await client.receive(await receive());
+    assert.deepEqual(done, { type: 'uploaded' });
+    client.download(path);
+    done = null;
+    while (!done) {
+      const data = await receive();
+      done = await client.receive(Buffer.isBuffer(data) ? Uint8Array.from(data).buffer : data);
+    }
+    assert.equal(done.type, 'downloaded');
+    assert.equal(done.blob.type, 'application/octet-stream');
+    assert.deepEqual(new Uint8Array(await done.blob.arrayBuffer()), bytes);
+  }
+  assert.ok(progress.some(([bytes, size]) => bytes === 32768 && size === 65538));
+});
+
+test('browser transfer: 8 MiB boundary plus short reads, no partial or unconfirmed download', async () => {
+  const { createTransfer } = await import('../src/frontend/views/admin/components/fileTransfer.js');
+  const sent = [];
+  const client = createTransfer((msg) => sent.push(msg), () => {});
+  const size = 8388608;
+  client.download('limit');
+  await client.receive({ type: 'download', size });
+  const block = new Uint8Array(32768).fill(219);
+  for (let offset = 0; offset < size; offset += block.length) {
+    assert.equal(await client.receive(block.buffer), undefined);
+    assert.deepEqual(sent.at(-1), { type: 'ack', bytes: offset + block.length });
+  }
+  const { blob } = await client.receive({ type: 'done', bytes: size });
+  assert.equal(blob.size, size);
+  client.download('short');
+  await client.receive({ type: 'download', size: 3 });
+  const reused = new Uint8Array(1);
+  for (let i = 0; i < 3; i++) {
+    reused[0] = i;
+    await client.receive(reused.buffer);
+  }
+  const result = await client.receive({ type: 'done', bytes: 3 });
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()), Uint8Array.of(0, 1, 2));
+});
+
+test('browser transfer: never accept early done, oversized or stale data, and never resend after cancel', async () => {
+  const { createTransfer } = await import('../src/frontend/views/admin/components/fileTransfer.js');
+  const sent = [];
+  const client = createTransfer((msg) => sent.push(msg), () => {});
+  assert.throws(() => client.upload('large', { size: 8388609 }));
+  assert.equal(sent.length, 0);
+  client.download('report');
+  assert.throws(() => client.download('another'));
+  await assert.rejects(client.receive({ type: 'download', size: 8388609 }));
+  client.cancel();
+  client.download('report');
+  await client.receive({ type: 'download', size: 3 });
+  await assert.rejects(client.receive({ type: 'done', bytes: 3 }));
+  await assert.rejects(client.receive(new ArrayBuffer(4)));
+  client.cancel();
+  client.upload('file', new Blob(['abc']));
+  await assert.rejects(client.receive({ type: 'ack', bytes: 1 }));
+  const first = client.receive({ type: 'ack', bytes: 0 });
+  client.cancel();
+  await first;
+  assert.equal(sent.some((msg) => msg instanceof ArrayBuffer), false);
+});
+
 test('local SFTP: pin before auth, no shell, bounded listings, exclusive binary and empty round trips', local, async (t) => {
   const { start, files, calls, db } = await fixture(t);
   const bad = await start('SHA256:' + 'A'.repeat(43)).login();
@@ -145,6 +233,7 @@ test('local SFTP: pin before auth, no shell, bounded listings, exclusive binary 
   assert.equal((await login()).type, 'ready');
   const root = await request({ type: 'list', path: '' });
   assert.equal(root.type, 'list', JSON.stringify(root));
+  assert.ok(root.truncated, 'unrepresentable names must be skipped, not mapped to existing names');
   assert.deepEqual(root.entries.map((e) => [e.name, e.kind]), [['sub', 'dir'], ['existing', 'file'], ['link', 'blocked']]);
   const sub = await request({ type: 'list', path: 'sub' });
   assert.ok(sub.truncated && sub.entries.length <= 500 && sub.entries.length > 0);
@@ -212,7 +301,7 @@ test('local SFTP: racing creator wins, malformed ACKs and partial upload blocks 
   const { start, files, calls } = await fixture(t);
   const a = start();
   await a.login();
-  assert.deepEqual(await a.request(upload('race', 3)), { type: 'error', code: 'transfer_failed' });
+  assert.deepEqual(await a.request(upload('race', 3)), { type: 'error', code: 'open_failed' });
   assert.equal(files.get('./race').toString(), 'created by another user');
   assert.equal((await a.request({ type: 'download', path: 'existing' })).type, 'download');
   assert.equal((await a.receive()).toString(), 'original');

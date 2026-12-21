@@ -156,17 +156,20 @@ test(
     const wrong = await fileTicket();
     assert.equal((await upgrade(origin, wrong)).status, 403);
     assert.equal((await upgrade(origin, wrong, 'cfsm.sftp.v1')).status, 403);
+    const early = await upgrade(origin, await fileTicket(), 'cfsm.sftp.v1');
+    const denied = new Promise((resolve) => early.webSocket.addEventListener('close', resolve));
+    early.webSocket.accept();
+    early.webSocket.send(JSON.stringify({ type: 'list', path: '' }));
+    assert.equal((await denied).reason, 'bad_frame');
     const files = await upgrade(origin, await fileTicket(), 'cfsm.sftp.v1');
     assert.equal(files.status, 101);
     assert.equal(files.headers.get('Sec-WebSocket-Protocol'), 'cfsm.sftp.v1');
     const fileClosed = new Promise((resolve) => files.webSocket.addEventListener('close', resolve));
     files.webSocket.accept();
-    {
-      const next = await (await post('ticket', { server })).json();
-      const connection = await upgrade(origin, next.ticket);
-      assert.equal(connection.status, 101);
-      connection.webSocket.accept();
-    }
+    const next = await (await post('ticket', { server })).json();
+    const connection = await upgrade(origin, next.ticket);
+    assert.equal(connection.status, 101);
+    connection.webSocket.accept();
     assert.equal((await post('ticket', { server })).status, 429);
     assert.equal((await post('files-ticket', { server })).status, 429);
     assert.equal((await post('lock')).status, 200);

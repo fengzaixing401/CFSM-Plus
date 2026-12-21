@@ -27,7 +27,7 @@
             {{ label }}
           </button>
         </nav>
-        <div v-if="['host', 'terminal'].includes(tab)" class="target">
+        <div v-if="['host', 'terminal', 'files'].includes(tab)" class="target">
           <select v-model="serverId" aria-label="服务器" :disabled="busy || active" @change="loadHost">
             <option value="" disabled>选择服务器</option>
             <option v-for="s in servers" :key="s.id" :value="s.id">{{ s.name }} · {{ s.id }}</option>
@@ -41,7 +41,7 @@
         <form v-if="tab === 'host' && selected" @submit.prevent="save">
           <p>
             仅支持可直连的公网 IPv4。请从服务器控制台等可信来源核对 SSH
-            主机指纹。保存将断开这台主机的现有终端。
+            主机指纹。保存将断开这台主机的终端和文件连接。
           </p>
           <div class="grid">
             <label>SSH 地址<input required v-model.trim="form.host" placeholder="公网 IPv4" /></label>
@@ -58,9 +58,10 @@
             </button>
           </div>
         </form>
-        <section v-if="tab === 'terminal' && selected">
-          <OpsTerminal
+        <section v-if="['terminal', 'files'].includes(tab) && selected">
+          <component
             v-if="configured"
+            :is="tab === 'files' ? OpsFiles : OpsTerminal"
             :key="configured.version"
             :target="configured"
             :request="request"
@@ -138,8 +139,9 @@ import { computed, defineAsyncComponent, onUnmounted, ref } from 'vue'
 import { copyTextToClipboard } from '../../../utils/clipboard.js'
 
 const OpsTerminal = defineAsyncComponent(() => import('./OpsTerminal.vue'))
+const OpsFiles = defineAsyncComponent(() => import('./OpsFiles.vue'))
 const props = defineProps({ servers: { type: Array, required: true } })
-const tabs = { host: '运维配置', terminal: '终端', clients: 'MCP 授权', audit: '审计' }
+const tabs = { host: '运维配置', terminal: '终端', files: '文件', clients: 'MCP 授权', audit: '审计' }
 const dialog = ref(),
   tab = ref(''),
   serverId = ref(''),
@@ -194,8 +196,13 @@ function clear() {
   resetView()
 }
 onUnmounted(clear)
+function leaveConnection() {
+  return !active.value || confirm(tab.value === 'files'
+    ? '断开文件连接？未完成的上传可能留有部分文件，请核查后再操作。'
+    : '断开当前 SSH 连接？')
+}
 function dismiss() {
-  if (busy.value || (active.value && !confirm('断开当前 SSH 连接？'))) return
+  if (busy.value || !leaveConnection()) return
   dialog.value.close()
 }
 function loadHost() {
@@ -244,7 +251,7 @@ async function refresh() {
 }
 function select(key) {
   if (key === tab.value) return
-  if (active.value && !confirm('切换页面将断开 SSH 连接，继续？')) return
+  if (!leaveConnection()) return
   active.value = false
   forgetToken()
   tab.value = key
@@ -290,7 +297,7 @@ const save = () =>
   })
 const remove = () =>
   run(async () => {
-    if (confirm('解除绑定并断开这台主机的终端？')) {
+    if (confirm('解除绑定并断开这台主机的终端和文件连接？')) {
       await request('remove', { server: serverId.value })
       await refresh()
     }
