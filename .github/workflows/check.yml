@@ -1,0 +1,32 @@
+name: CFSM Plus checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build:workers
+      - name: Check the Worker bundle without Cloudflare credentials
+        run: npx wrangler deploy --dry-run --outdir .wrangler/check
+      - name: Exercise the bundled Worker in workerd
+        env:
+          CFSM_WORKER_BUNDLE: .wrangler/check/worker.js
+        run: node --test test/ops-runtime.test.js

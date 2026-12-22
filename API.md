@@ -2029,12 +2029,11 @@ UUID 缺失或格式非法时返回 `400 { "error": "invalidServerId", "code": 4
 
 ## 6. 定时任务 (Cron)
 
-Worker 同时注册了 cron 触发器（`scheduled` handler），可在 `wrangler.toml` 配置：
+Worker 注册一个每分钟 cron 触发器（`scheduled` handler）。在 UTC 整点，入口会根据计划时间额外调度整点维护任务，因此不需要再注册第二个 cron：
 
 | Cron          | 行为              | 备注                                                             |
 | ------------- | --------------- | -------------------------------------------------------------- |
-| `*/1 * * * *` | 每分钟：检测离线节点、资源告警 | `checkOfflineNodes`、`checkResourceAlerts`（通知） |
-| `0 * * * *`   | 每小时：根据 UTC 日期分支 | 见下表                                                            |
+| `*/1 * * * *` | 每分钟：检测离线节点、资源告警；UTC 整点额外执行维护 | `checkOfflineNodes`、`checkResourceAlerts`、整点维护任务 |
 | <br />        | 每周日 0 点：表轮换    | `weeklyCleanup`（删除旧表、重命名 metrics\_history → metrics\_history\_old、创建新表） |
 | <br />        | 每小时按通知时区/到期提醒时间判断是否执行到期检测 | `checkExpiringServers` |
 

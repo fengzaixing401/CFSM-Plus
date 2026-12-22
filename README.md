@@ -124,53 +124,26 @@ Go Agent 的完整更新记录见 [cfsm-agent releases](https://github.com/huila
 - GitHub 账户
 - 一个足够复杂的 `API_SECRET`，同时作为 Agent 上报密钥和初始后台密码
 
-建议优先使用「Cloudflare Workers 连接 GitHub 仓库」或「GitHub Actions 自动部署」。一键部署适合快速体验，但后续同步更新不够方便。
+### 在现有 Worker 上连接 GitHub
 
-### 方式一：Cloudflare Workers 连接 GitHub 仓库
+本仓库使用 [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) 发布 **已有的 `cfsm-plus`**。先在控制台核对 `DB` 已指向 `cfsm-plus-db`，`API_SECRET` 是 Worker 的运行时 Secret。此流程不用于初始化空站点。
 
-这是推荐方式，适合希望通过 Cloudflare 控制台自动构建和重新部署的用户。
+1. 在 [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 选择 **cfsm-plus → 设置 → 构建 → 连接**，不要新建 Worker 或 D1。
+2. 选择 GitHub，只授权需要的 `CFSM-Plus` 仓库。按下表设置后保存；分支控制在 Cloudflare 上配置，不由 `wrangler.toml` 管理。
 
-图文教程：<https://huilang.me/cf-server-monitor-setup/>
+| 设置 | 值 |
+| --- | --- |
+| 生产分支 / 根目录 | `main` / `/` |
+| 构建命令 | `npm run build:workers` |
+| 部署命令 | `npm run deploy:workers` |
+| 非生产分支预览构建 | 关闭 |
+| 依赖安装 / 构建令牌 | 使用 Cloudflare 默认设置，保留开发依赖 |
 
-1. 打开项目地址[CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor/), 老规矩，右上角来个Star，然后点[Fork](https://github.com/huilang-me/CF-Server-Monitor/fork)
-2. 进入 Cloudflare Dashboard，打开 [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages)。
-3. [创建 Worker](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create)，并选择从 GitHub 仓库导入本项目。
-4. 构建命令填写 `npm run build:frontend`。
-5. 部署命令使用 `npx wrangler deploy`。
-6. 部署完成后，在 Worker 的 Variables and Secrets 中添加 `API_SECRET`。
+3. 在首次构建日志中核对 Git 提交和构建结果；在部署记录中确认新版本生效，检查 `DB`、两个 Durable Object、单个 Cron 和后台登录。若连接时没有触发构建，下一次推送 `main` 会触发。
 
-### 方式二：GitHub Actions 自动部署
+构建先执行 `test:all` 再生成 `dist`。部署命令检查分支，读取唯一承载 100% 流量的版本，复用它的 `DB` 绑定 ID；不能读取绑定、缺少 `API_SECRET` 或正在分流时会中止。**不要改用裸 `wrangler deploy`**，它会跳过检查，可能自动创建数据库。
 
-适合希望把部署流程完全托管在 GitHub Actions 的用户。
-
-1. Fork 本仓库。
-2. 在 Cloudflare 创建 D1 数据库，名称建议为 `server-monitor-db`。
-3. 复制 Cloudflare Account ID。
-4. 创建 Cloudflare API Token，至少需要 Workers 编辑和 D1 部署相关权限。
-5. 在 Fork 后的 GitHub 仓库中进入 Settings -> Secrets and variables -> Actions。
-6. 添加以下 Secrets。
-
-| Secret                 | 必填 | 说明                       |
-| ---------------------- | -- | ------------------------ |
-| `CF_API_TOKEN`         | 是  | Cloudflare API Token     |
-| `CF_ACCOUNT_ID`        | 是  | Cloudflare Account ID    |
-| `D1_DATABASE_ID`       | 是  | D1 数据库 ID                |
-| `API_SECRET`           | 是  | Agent 上报密钥和初始后台密码        |
-| `CORS_ALLOWED_ORIGINS` | 否  | 允许跨域访问 API 的来源，多个用英文逗号分隔 |
-
-推送到 `main` 分支会自动部署，也可以在 Actions 页面手动运行 `Deploy to Cloudflare Workers` 工作流。
-
-### 方式三：一键部署
-
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/huilang-me/CF-Server-Monitor)
-
-部署时请确认：
-
-- Build command 使用 `npm run build:frontend`
-- `API_SECRET` 改为随机强密码，不要继续使用默认值
-- 登录后台后尽快修改管理员用户名和密码
-
-一键部署不方便长期同步上游更新，正式使用更建议迁移到方式一或方式二。
+`keep_vars` 保留 Cloudflare 上的 `OPS_ORIGIN`、`CORS_ALLOWED_ORIGINS` 等变量。密钥只放在 Worker 的「变量和机密」中，不要复制到 Git、GitHub Actions 或构建变量。GitHub Actions 独立运行测试和打包预演，不负责发布 Worker。
 
 ## 首次使用
 
@@ -341,7 +314,7 @@ docker rm -f cf-probe && docker volume rm cf-probe-data
 
 ### GitHub Pages 静态前台
 
-项目支持把前台构建到 GitHub Pages，并通过远程 Worker API 聚合数据。相关工作流为 `.github/workflows/deploy-github-page.yml`。
+如需独立的 GitHub Pages 静态前台，可手动运行 `.github/workflows/deploy-github-page.yml` 聚合远程 Worker API；推送代码不会触发它。
 
 | Secret             | 说明                         |
 | ------------------ | -------------------------- |
@@ -595,12 +568,7 @@ smtp://<用户名>:<密码>@<host>:<port>?from=<发件人>&to=<收件人1,收件
 
 ### 升级 Worker
 
-如果通过 Fork 部署，同步上游仓库即可触发重新部署：
-
-- 手动同步：GitHub 仓库页面点击 Sync fork -> Update branch。
-- 自动同步：启用 `Upstream Sync` 工作流，默认每天 UTC 00:00 检查上游更新。
-
-一键部署方式建议重新部署到同一个项目，或迁移到 Fork + GitHub / Cloudflare 自动部署模式。
+关联仓库后，合并到 `main` 即可触发 Workers Builds。同步上游更新时，先在独立分支验证 CFSM Plus 的运维功能、单 Cron 和绑定配置，再合并。构建失败时先查看 Cloudflare 构建日志，不要重新创建资源。
 
 ### 升级 Agent
 
@@ -660,12 +628,7 @@ Go 版本和旧 Shell / PowerShell 版本卸载脚本只清理各自安装的服
 
 ### 定时任务
 
-`wrangler.toml` 中包含两个 Cron：
-
-| Cron          | 说明                         |
-| ------------- | -------------------------- |
-| `*/1 * * * *` | 每分钟检测离线节点、资源告警 |
-| `0 * * * *`   | 每小时执行合并任务，包括月表轮换、旧表清理，并按通知时区/到期通知小时执行到期检测 |
+`wrangler.toml` 只注册 `*/1 * * * *`。每分钟执行离线检测和资源告警；在计划时间为 UTC 整点时，`src/worker.js` 另行调度表轮换、旧表清理、运维清理和到期检测。不要再添加第二个整点触发器。
 
 ## 本地开发
 
@@ -678,11 +641,9 @@ Go 版本和旧 Shell / PowerShell 版本卸载脚本只清理各自安装的服
 ### 常用命令
 
 ```bash
-# 安装依赖
-npm install
-
-# 首次创建 D1 数据库
-npx wrangler d1 create server-monitor-db
+# 安装依赖并生成本地静态资源
+npm ci
+npm run build:frontend
 
 # 启动本地 Worker，默认 https://localhost:8787
 npm run dev
@@ -690,11 +651,11 @@ npm run dev
 # 单独启动前端 Vite，默认 http://localhost:5173
 npm run dev:frontend
 
-# 构建前端
-npm run build:frontend
+# 运行全部测试并重新构建前端
+npm run build:workers
 
-# 部署到 Cloudflare Workers
-npm run deploy
+# 登录 Wrangler 后，读取当前生产绑定并预演，不上传
+npm run deploy:workers -- --dry-run
 
 # 测试历史查询
 npm run test:history-query
@@ -703,17 +664,15 @@ npm run test:history-query
 npm run test:agent-config
 ```
 
-本地 `.env` 至少需要：
-
-```bash
-API_SECRET=123456
-```
+启动本地 Worker 前，请在已被 Git 忽略的 `.dev.vars` 中设置本地专用的随机 `API_SECRET`，不要复用生产密钥。
 
 ### 测试数据
 
+先访问 `https://localhost:8787/api/config` 初始化本地表结构，停止开发服务器后再导入：
+
 ```bash
 node test/generate-sql.js
-wrangler d1 execute server-monitor-db --file=test/mock-data.sql
+npx wrangler d1 execute DB --local --file=test/mock-data.sql
 ```
 
 更多本地测试说明见 [test/README.md](test/README.md)。
@@ -730,9 +689,10 @@ https://localhost:8787/cdn-cgi/handler/scheduled?cron=0+12+*+*+* // 每天12点�
 
 ### API 检查
 
+使用 `npm run dev -- --local-protocol http` 启动本地服务后，执行：
+
 ```bash
-node test/api-check.js
-node test/api-check.js --base-url=http://localhost:8787 --api-secret=123456
+node --env-file=.dev.vars test/api-check.js --base-url=http://localhost:8787
 node test/api-check.js --help
 ```
 
@@ -757,7 +717,7 @@ CF-Server-Monitor/
 ├── API.md                   # REST / WebSocket API 文档
 ├── theme-develop.md         # 第三方主题开发文档
 ├── theme-ai-prompt.md       # 主题开发 AI 提示词（粘贴给 AI 使用）
-├── wrangler.toml            # 本地 Wrangler 配置
+├── wrangler.toml            # 本地开发与 Workers Builds 共用配置
 └── version.json             # Worker / Agent 版本
 ```
 
@@ -765,9 +725,7 @@ CF-Server-Monitor/
 
 ### 部署后返回 `API_SECRET is required`
 
-说明 Worker 没有读取到环境变量。请在 Cloudflare Workers & Pages 的 Variables and Secrets 中删除旧值后重新添加 `API_SECRET`，保存并等待重新部署完成。
-
-目前Cloudflare版本原因，可能需要先改动值保存一次，再改回去触发重新部署。
+请在 `cfsm-plus` 当前生效的版本中核对 `API_SECRET` 是运行时 Secret，而非构建变量。若缺失，请在「变量和机密」中恢复后再重试构建。
 
 ### Agent 没有上报数据
 
@@ -777,7 +735,7 @@ CF-Server-Monitor/
 
 ### 如何更换 `API_SECRET`
 
-在 Cloudflare 中修改 `API_SECRET`，重新部署 Worker，然后在所有服务器上重新复制并执行安装命令。使用 GitHub Actions 部署时，也要同步更新 GitHub Secret。
+在 Cloudflare 中修改运行时 Secret `API_SECRET`，确认新版本生效后，在所有服务器上重新复制并执行安装命令。
 
 ### D1 免费额度够用吗
 
@@ -791,7 +749,7 @@ CF-Server-Monitor/
 
 ### 忘记后台密码
 
-进入 Cloudflare D1 数据库 `server-monitor-db`，打开 `setting` 表，编辑 `site_options` 的 `password` 字段。旧版 MD5 兼容值 `e10adc3949ba59abbe56e057f20f883e` 对应密码 `123456`，保存后可用该密码登录，再到后台重新设置强密码。
+如已注册通行密钥，可用它登录后在管理后台修改密码。否则请联系 Worker 管理员处理恢复，不要向 D1 写入公开的示例密码哈希。
 
 ### 未托管在CF的域名不能绑定
 

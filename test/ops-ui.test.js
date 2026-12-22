@@ -252,18 +252,6 @@ test('public origin still serves theme HTML and assets without injecting ops acc
   assert.equal(fetchTheme.mock.callCount(), 2);
 });
 
-test('local and CI Worker entries expose matching monitor and ops migrations', () => {
-  for (const path of ['wrangler.toml', '.github/workflows/deploy.yml']) {
-    const text = file(path);
-    assert.match(text, /main = "src\/worker.js"/);
-    assert.match(text, /keep_vars = true/);
-    assert.doesNotMatch(text, /OPS_PASSWORD_HASH\s*=/);
-    assert.match(text, /tag = "v1"\s+new_sqlite_classes = \["MetricsBroadcaster"\]/);
-    assert.match(text, /name = "OPS_TERMINAL"\s+class_name = "OpsTerminal"/);
-    assert.match(text, /tag = "v2"\s+new_sqlite_classes = \["OpsTerminal"\]/);
-  }
-});
-
 test('CloudSSH dependency is pinned and redistributed with its attribution and license', () => {
   const pkg = JSON.parse(file('package.json'));
   assert.match(pkg.dependencies.cloudssh, /\/tar\.gz\/[a-f0-9]{40}$/);

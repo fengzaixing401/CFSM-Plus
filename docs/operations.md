@@ -6,9 +6,9 @@
 
 > **升级注意**：新版不再读取 `OPS_PASSWORD_HASH`。如果以前通过删除该密钥停用运维，但保留了 `OPS_ORIGIN`，请在升级前设置 `OPS_ENABLED=false`，否则升级后会启用运维入口。升级后请在可信域名退出并重新登录一次，旧登录不能直接用于运维。
 
-1. 使用此分支构建，保留现有的 `DB`、`ASSETS`、`API_SECRET`、`MetricsBroadcaster` 和 `v1` 迁移。新入口是 `src/worker.js`，另有 `OPS_TERMINAL` 绑定和 `v2` SQLite Durable Object 迁移。仓库 Wrangler 配置与部署工作流均包含这些设置。**不要把本地示例的 Worker 名称当成生产名称**，先核对 Worker、D1 ID、路由和环境。将变更推到 `main` 可能触发原仓库的部署工作流。
+1. 按 [Workers Builds 设置](../README.md#在现有-worker-上连接-github) 连接已有的 `cfsm-plus`。核对其 `DB`、`ASSETS` 和运行时 Secret `API_SECRET`。`wrangler.toml` 使用入口 `src/worker.js`，保留 `MetricsBroadcaster`、`OpsTerminal` 和 `v1`、`v2` 两次 SQLite Durable Object 迁移。关联后推送 `main` 会触发 Cloudflare 构建和部署。
 2. 给同一 Worker 绑定一个可信 HTTPS 域名，例如 `https://ops.example.org`。只用内置前端且从未加载第三方脚本时，可以用原域名。已使用主题、自定义脚本或第三方 Service Worker 的站点请使用全新独立域名。不要在可信域名通过代理、分析服务或 HTML 重写注入脚本。启用 Turnstile 时也要允许这个域名。
-3. 在**目标 Worker** 设置 `OPS_ORIGIN`。可在 Cloudflare 控制台配置，工作流的 `keep_vars` 保留服务端变量。不需要生成口令校验值。
+3. 在**目标 Worker** 设置 `OPS_ORIGIN`。可在 Cloudflare 控制台配置，`wrangler.toml` 的 `keep_vars` 保留服务端变量。不需要生成口令校验值。
 
 | 名称 | 类型 | 值 |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ Authorization: Bearer <签发的令牌>
 npm ci
 npm run test:all
 npm run build:frontend
-npx wrangler deploy --dry-run --outdir .wrangler/ops-dry-run
+npx wrangler deploy --dry-run --outdir .wrangler/ops-dry-run  # 仅打包检查，不发布
 ```
 
 `npm run test:ops` 使用临时 D1、workerd、MCP SDK 客户端和只监听本机的 SSH 测试服务。要重测已打包 Worker，在运行 `node --test test/ops-runtime.test.js` 时设置 `CFSM_WORKER_BUNDLE=.wrangler/ops-dry-run/worker.js`。本地测试不能代表云端 TCP 可达性、实际配额或持续成本。上线前应在隔离站点验证真实域名及证书、旧探针上报、WebSocket、SSH 指纹与断连、MCP 客户端授权隔离和撤销，然后核对 Worker CPU、DO 时长和 D1 读写量。

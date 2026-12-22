@@ -123,53 +123,26 @@ For the full Go Agent changelog, see [cfsm-agent releases](https://github.com/hu
 - GitHub account
 - A strong `API_SECRET`, used as the Agent reporting secret and the initial admin password
 
-The recommended deployment paths are Cloudflare Workers connected to GitHub, or GitHub Actions. One-click deploy is useful for trials, but it is less convenient for long-term updates.
+### Connect GitHub to the existing Worker
 
-### Option 1: Cloudflare Workers Connected to GitHub
+This repository uses [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) to update **the existing `cfsm-plus` Worker**. Confirm that its `DB` binding points to `cfsm-plus-db` and that `API_SECRET` is a runtime secret. This workflow does not initialize a new site.
 
-Recommended for users who want Cloudflare to build and redeploy the project from a GitHub fork.
+1. In [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages), open **cfsm-plus → Settings → Builds → Connect**. Do not create another Worker or D1 database.
+2. Select GitHub, grant access only to the `CFSM-Plus` repository and save the settings below. Cloudflare manages branch controls separately from `wrangler.toml`.
 
-1. Fork this repository.
-2. Open Cloudflare Dashboard and go to Workers & Pages.
-3. Create a Worker and import this repository from GitHub.
-4. Set the build command to `npm run build:frontend`.
-5. Use `npx wrangler deploy` as the deploy command.
-6. After deployment, add `API_SECRET` in the Worker's Variables and Secrets.
+| Setting | Value |
+| --- | --- |
+| Production branch / root directory | `main` / `/` |
+| Build command | `npm run build:workers` |
+| Deploy command | `npm run deploy:workers` |
+| Preview builds | Disabled |
+| Dependency installation / build token | Cloudflare defaults, including development dependencies |
 
-Chinese visual guide: <https://huilang.me/cf-server-monitor-setup/>
+3. Check the commit and result in the first build log. Confirm the active deployment, D1 binding, both Durable Objects, single Cron trigger and admin login. If connecting does not start a build, the next push to `main` will.
 
-### Option 2: GitHub Actions Deployment
+The build runs `test:all` before generating `dist`. The deploy command checks the branch and reuses the `DB` ID of the version serving 100% of traffic. It stops if it cannot read the binding, `API_SECRET` is missing or traffic is split. **Do not replace the deploy command with plain `wrangler deploy`**: it bypasses these checks and could provision an empty database.
 
-Recommended if you want GitHub Actions to own the full deployment workflow.
-
-1. Fork this repository.
-2. Create a Cloudflare D1 database, preferably named `server-monitor-db`.
-3. Copy your Cloudflare Account ID.
-4. Create a Cloudflare API Token with the required Workers and D1 deployment permissions.
-5. In your forked repository, open Settings -> Secrets and variables -> Actions.
-6. Add the following repository secrets.
-
-| Secret | Required | Description |
-| --- | --- | --- |
-| `CF_API_TOKEN` | Yes | Cloudflare API Token |
-| `CF_ACCOUNT_ID` | Yes | Cloudflare Account ID |
-| `D1_DATABASE_ID` | Yes | D1 database ID |
-| `API_SECRET` | Yes | Agent reporting secret and initial admin password |
-| `CORS_ALLOWED_ORIGINS` | No | Allowed API origins, comma-separated |
-
-Pushing to `main` triggers deployment. You can also manually run the `Deploy to Cloudflare Workers` workflow from the Actions tab.
-
-### Option 3: One-Click Deploy
-
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/huilang-me/CF-Server-Monitor)
-
-Before deploying:
-
-- Use `npm run build:frontend` as the build command.
-- Replace the default `API_SECRET` with a random strong value.
-- Change the admin username and password after the first login.
-
-For long-term use, migrating to Option 1 or Option 2 is recommended.
+`keep_vars` preserves runtime variables such as `OPS_ORIGIN` and `CORS_ALLOWED_ORIGINS`. Keep runtime secrets in the Worker's Variables and Secrets, not in Git, GitHub Actions or build variables. GitHub Actions independently runs tests and a packaging dry run. It does not deploy the Worker.
 
 ## First Use
 
@@ -340,7 +313,7 @@ docker rm -f cf-probe && docker volume rm cf-probe-data
 
 ### GitHub Pages Static Frontend
 
-The project can build a static frontend for GitHub Pages and connect it to one or more remote Worker APIs. The workflow is `.github/workflows/deploy-github-page.yml`.
+To publish a standalone static frontend connected to remote Worker APIs, run `.github/workflows/deploy-github-page.yml` manually. Pushes do not trigger this workflow.
 
 | Secret | Description |
 | --- | --- |
@@ -594,12 +567,7 @@ Third-party themes only proxy `index.html` and `assets/` from the theme reposito
 
 ### Upgrade Worker
 
-If you deployed from a fork, sync the fork with upstream to trigger redeployment:
-
-- Manual sync: click Sync fork -> Update branch in your GitHub repository.
-- Automatic sync: enable the `Upstream Sync` workflow. It checks upstream updates daily at UTC 00:00.
-
-For one-click deployment, redeploy to the same project or migrate to a fork-based deployment.
+After connecting the repository, merge into `main` to trigger Workers Builds. Test upstream changes on a separate branch, including the CFSM Plus operations features, single Cron and Worker bindings. If a build fails, check the Cloudflare build log rather than recreating resources.
 
 ### Upgrade Agent
 
@@ -659,12 +627,7 @@ After upgrading from older versions to versions with GPU, disk IO, packet loss, 
 
 ### Cron Jobs
 
-`wrangler.toml` includes two Cron triggers:
-
-| Cron | Description |
-| --- | --- |
-| `*/1 * * * *` | Detect offline nodes/resource alerts every minute |
-| `0 * * * *` | Run hourly combined tasks, including monthly table rotation, old table cleanup, and expiration checks at the configured notification timezone/hour |
+`wrangler.toml` registers only `*/1 * * * *` for offline and resource checks. At UTC minute zero, `src/worker.js` also dispatches maintenance and expiration checks using the scheduled time. Do not add a second hourly trigger.
 
 ## Local Development
 
@@ -677,11 +640,9 @@ After upgrading from older versions to versions with GPU, disk IO, packet loss, 
 ### Commands
 
 ```bash
-# Install dependencies
-npm install
-
-# Create D1 database for the first time
-npx wrangler d1 create server-monitor-db
+# Install dependencies and prepare local assets
+npm ci
+npm run build:frontend
 
 # Start local Worker, default https://localhost:8787
 npm run dev
@@ -689,11 +650,11 @@ npm run dev
 # Start frontend-only Vite dev server, default http://localhost:5173
 npm run dev:frontend
 
-# Build frontend
-npm run build:frontend
+# Run the full test suite and rebuild the frontend
+npm run build:workers
 
-# Deploy to Cloudflare Workers
-npm run deploy
+# With Wrangler authenticated, read production bindings and dry-run without uploading
+npm run deploy:workers -- --dry-run
 
 # Test history queries
 npm run test:history-query
@@ -702,17 +663,15 @@ npm run test:history-query
 npm run test:agent-config
 ```
 
-Local `.env` requires at least:
-
-```bash
-API_SECRET=123456
-```
+Before starting the local Worker, set `API_SECRET` to a random local-only value in the ignored `.dev.vars` file. Never reuse the production secret.
 
 ### Mock Data
 
+Initialize the local schema via `https://localhost:8787/api/config` and stop the dev server before importing data.
+
 ```bash
 node test/generate-sql.js
-wrangler d1 execute server-monitor-db --file=test/mock-data.sql
+npx wrangler d1 execute DB --local --file=test/mock-data.sql
 ```
 
 See [test/README.md](test/README.md) for more local testing notes.
@@ -728,9 +687,10 @@ https://localhost:8787/cdn-cgi/handler/scheduled?cron=0+12+*+*+* // Daily mainte
 
 ### API Check
 
+With the local server running via `npm run dev -- --local-protocol http`:
+
 ```bash
-node test/api-check.js
-node test/api-check.js --base-url=http://localhost:8787 --api-secret=123456
+node --env-file=.dev.vars test/api-check.js --base-url=http://localhost:8787
 node test/api-check.js --help
 ```
 
@@ -755,7 +715,7 @@ CF-Server-Monitor/
 ├── API.md                   # REST / WebSocket API reference
 ├── theme-develop.md         # Third-party theme development
 ├── theme-ai-prompt.md       # Theme development AI prompt (paste into AI)
-├── wrangler.toml            # Local Wrangler configuration
+├── wrangler.toml            # Shared by local development and Workers Builds
 └── version.json             # Worker / Agent versions
 ```
 
@@ -763,7 +723,7 @@ CF-Server-Monitor/
 
 ### `API_SECRET is required` after deployment
 
-The Worker cannot read the environment variable. In Cloudflare Workers & Pages, open Variables and Secrets, remove any old `API_SECRET`, add it again, save, and wait for redeployment.
+Check that `API_SECRET` is a runtime Secret on the active version of `cfsm-plus`, not a build variable. If missing, restore it under Variables and Secrets before retrying the build.
 
 ### Agent installed but no data appears
 
@@ -773,9 +733,7 @@ Remove the debug parameter and reinstall after troubleshooting to avoid excessiv
 
 ### How do I change `API_SECRET`?
 
-Update `API_SECRET` in Cloudflare, redeploy the Worker, then copy and run the install command again on every server. If you deploy through GitHub Actions, update the GitHub Secret as well.
-
-Due to the current Cloudflare version issue, you may need to temporarily modify the value and save it once, then change it back to the original value and save again to trigger a new deployment.
+Update the runtime Secret `API_SECRET` in Cloudflare. Confirm that the new version is active, then copy and run the updated install command on every server.
 
 ### Is the D1 free quota enough?
 
@@ -789,8 +747,7 @@ If the image URL redirects or goes through a CDN redirect, open the browser deve
 
 ### I forgot the admin password
 
-Open the Cloudflare D1 database `server-monitor-db`, edit the `setting` table, and update the `password` field in `site_options`. The legacy MD5-compatible value `e10adc3949ba59abbe56e057f20f883e` maps to password `123456`. Log in with it and set a strong password in the admin panel.
-
+If you registered a passkey, use it to sign in and change the password in the admin panel. Otherwise, contact the Worker owner for recovery. Do not write a public example password hash into D1.
 
 ### Domains not hosted on Cloudflare cannot be bound
 

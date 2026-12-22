@@ -6,6 +6,7 @@ import { connect } from 'node:net';
 import { Duplex } from 'node:stream';
 import { buildSync } from 'esbuild';
 import ssh2 from 'ssh2';
+import { fixtureKeyPair } from './ssh-fixture.js';
 import { createPasskeyTestDb } from './passkey-d1.js';
 import { initOps, sessionConfig } from '../src/ops/store.js';
 import { OpsTerminal } from '../src/durable/OpsTerminal.js';
@@ -24,7 +25,7 @@ async function fixture(t) {
   const { fileBridge, SSHSession } = await import(
     'data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64')
   );
-  const key = ssh2.utils.generateKeyPairSync('ed25519');
+  const key = fixtureKeyPair();
   const pin = createHash('sha256').update(ssh2.utils.parseKey(key.private).getPublicSSH()).digest('base64');
   const target = {
     server: 'test', host: '1.2.3.4', port: 22, username: 'tester',

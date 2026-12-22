@@ -472,7 +472,7 @@ export default {
     const cron = event.cron;
     debug(`[Cron] 定时任务触发: ${cron}`);
 
-    const now = new Date();
+    const now = new Date(event.scheduledTime ?? Date.now());
     const day = now.getUTCDay();
     const hour = now.getUTCHours();
     const minute = now.getUTCMinutes();

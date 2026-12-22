@@ -6,6 +6,7 @@ import { connect } from 'node:net';
 import { Duplex } from 'node:stream';
 import { buildSync } from 'esbuild';
 import ssh2 from 'ssh2';
+import { fixtureKeyPair } from './ssh-fixture.js';
 import { validTarget, terminalBridge } from '../src/ops/terminal.js';
 import { OpsTerminal } from '../src/durable/OpsTerminal.js';
 import { createPasskeyTestDb } from './passkey-d1.js';
@@ -164,8 +165,8 @@ test(
   { timeout: 12000 },
   async (t) => {
     const SSHSession = await loadSSH();
-    const key = ssh2.utils.generateKeyPairSync('ed25519');
-    const user = ssh2.utils.generateKeyPairSync('ed25519');
+    const key = fixtureKeyPair();
+    const user = fixtureKeyPair();
     const userKey = ssh2.utils.parseKey(user.public);
     const pin =
       'SHA256:' +

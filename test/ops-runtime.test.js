@@ -6,6 +6,55 @@ import { Miniflare } from 'miniflare';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { initDatabase, weeklyCleanup } from '../src/database/schema.js';
+import { initOps } from '../src/ops/store.js';
+
+function createWorker(t, bindings) {
+  const script = process.env.CFSM_WORKER_BUNDLE
+    ? readFileSync(process.env.CFSM_WORKER_BUNDLE, 'utf8')
+    : buildSync({
+        entryPoints: ['src/worker.js'],
+        format: 'esm',
+        bundle: true,
+        platform: 'browser',
+        external: ['cloudflare:sockets', 'node:*'],
+        write: false,
+      }).outputFiles[0].text;
+  const mf = new Miniflare({
+    modules: true,
+    script,
+    bindings,
+    compatibilityDate: '2024-12-01',
+    compatibilityFlags: ['nodejs_compat'],
+    d1Databases: ['DB'],
+    durableObjects: {
+      OPS_TERMINAL: { className: 'OpsTerminal', useSQLite: true },
+      METRICS_BROADCASTER: { className: 'MetricsBroadcaster', useSQLite: true },
+    },
+  });
+  t.after(() => mf.dispose());
+  return mf;
+}
+
+test('workerd: only the top-of-hour minute tick cleans up expired ops data', { timeout: 30000 }, async t => {
+  const origin = 'https://ops.example.org';
+  const mf = createWorker(t, { API_SECRET: crypto.randomUUID(), OPS_ORIGIN: origin });
+  // Run schema initialization in this Worker isolate, not the shared Node module.
+  assert.equal((await mf.dispatchFetch(origin + '/api/config')).status, 200);
+  const db = await mf.getD1Database('DB');
+  await initOps(db);
+  await db.prepare("INSERT INTO ops_audit(id, ts) VALUES ('expired', 0)").run();
+  const worker = await mf.getWorker();
+  const tick = async (hour, minute) => {
+    const result = await worker.scheduled({
+      cron: '*/1 * * * *',
+      scheduledTime: new Date(Date.UTC(2026, 11, 21, hour, minute)),
+    });
+    assert.equal(result.outcome, 'ok');
+    return db.prepare("SELECT id FROM ops_audit WHERE id='expired'").first();
+  };
+  assert.ok(await tick(11, 59));
+  assert.equal(await tick(12, 0), null);
+});
 
 // Exercise the Worker/DO boundary in workerd. Never send an SSH auth frame:
 // TCP and PTY behavior is covered separately against a loopback-only SSH fixture.
@@ -20,29 +69,7 @@ test(
       API_SECRET: crypto.randomUUID(),
       OPS_ORIGIN: origin,
     };
-    const script = process.env.CFSM_WORKER_BUNDLE
-      ? readFileSync(process.env.CFSM_WORKER_BUNDLE, 'utf8')
-      : buildSync({
-          entryPoints: ['src/worker.js'],
-          format: 'esm',
-          bundle: true,
-          platform: 'browser',
-          external: ['cloudflare:sockets', 'node:*'],
-          write: false,
-        }).outputFiles[0].text;
-    const mf = new Miniflare({
-      modules: true,
-      script,
-      bindings,
-      compatibilityDate: '2024-12-01',
-      compatibilityFlags: ['nodejs_compat'],
-      d1Databases: ['DB'],
-      durableObjects: {
-        OPS_TERMINAL: { className: 'OpsTerminal', useSQLite: true },
-        METRICS_BROADCASTER: { className: 'MetricsBroadcaster', useSQLite: true },
-      },
-    });
-    t.after(() => mf.dispose());
+    const mf = createWorker(t, bindings);
     const db = await mf.getD1Database('DB');
     await initDatabase(db);
     await db.prepare("UPDATE settings SET value=? WHERE key='site_options'").bind(JSON.stringify(sys)).run();

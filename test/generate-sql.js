@@ -376,8 +376,7 @@ fs.writeFileSync(outputPath, sql);
 
 console.log('✅ SQL 文件生成成功:', outputPath);
 console.log('\n📝 使用说明:');
-console.log('  1. 确保你有 wrangler.toml 配置好 D1 数据库');
-console.log('  2. 创建本地 D1 数据库: wrangler d1 create server-monitor-db');
-console.log('  3. 初始化数据库结构（如果还没）: 访问一次 http://localhost:8787');
-console.log('  4. 或者直接执行 SQL: wrangler d1 execute server-monitor-db --file=test/mock-data.sql');
-console.log('  5. 然后运行: npm run dev');
+console.log('  1. 按 test/README.md 设置本地 API_SECRET 并构建前端');
+console.log('  2. 运行 npm run dev，访问 https://localhost:8787/api/config 初始化本地表，然后按 Ctrl+C 停止');
+console.log('  3. 仅导入本地 D1: npx wrangler d1 execute DB --local --file=test/mock-data.sql');
+console.log('  4. 重新运行 npm run dev');

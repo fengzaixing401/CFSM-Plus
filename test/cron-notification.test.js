@@ -295,6 +295,15 @@ test('cron keeps weekly rotation skip and does not force refresh without a DO bi
   assert.equal(db.stats.settings, 1);
 });
 
+test('a delayed Sunday rotation tick uses its scheduled time rather than its arrival time', async t => {
+  setup(t);
+  const db = makeDb(makeSettings());
+  const scheduledTime = Date.UTC(2026, 9, 25, 0, 0);
+  t.mock.timers.setTime(scheduledTime + 6 * MINUTE);
+  await worker.scheduled({ cron: '*/1 * * * *', scheduledTime }, { DB: db }, {});
+  assert.equal(db.stats.settings, 0);
+});
+
 test('offline queries exclude disabled nodes and preserve trigger/recovery deduplication', async t => {
   const messages = setup(t);
   const settings = makeSettings();
