@@ -142,6 +142,9 @@ test('configuration and ticket requests never accept a replacement target or dis
   assert.equal((await post('/ops/configure', data)).status, 200);
   assert.equal((await post('/ops/ticket', { server: a, host: '1.1.1.1' })).status, 400);
   assert.equal((await post('/ops/ticket', { server: a })).status, 200);
+  assert.equal((await post('/ops/files-ticket', { server: a, host: '1.1.1.1' })).status, 400);
+  assert.equal((await post('/ops/files-ticket', { server: a })).status, 200);
+  assert.equal(new URL(seen.at(-1).url).pathname, '/files-ticket');
   assert.equal(seen.at(-1).headers.get('X-Server'), a);
   assert.equal(seen.at(-1).headers.get('Cookie'), null);
   assert.equal((await post('/ops/remove', { server: a })).status, 200);

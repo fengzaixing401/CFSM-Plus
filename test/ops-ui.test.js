@@ -2,10 +2,129 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { buildSync } from 'esbuild';
+import { compileScript, parse } from 'vue/compiler-sfc';
+import { createRenderer, nextTick } from 'vue';
 import { serveFrontend } from '../src/handlers/frontend.js';
 import { hashPassword, verifyPasswordHash } from '../src/utils/common.js';
 
 const file = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+test('SFTP is lazy-loaded in the trusted panel with no HTML preview or local storage', () => {
+  const base = 'src/frontend/views/admin/components/';
+  const panel = file(base + 'OpsPanel.vue');
+  assert.ok(panel.includes(`import('./OpsFiles.vue')`));
+  const files = file(base + 'OpsFiles.vue');
+  assert.doesNotMatch(files, /v-html|localStorage|sessionStorage|innerHTML/);
+  assert.match(files, /URL\.revokeObjectURL/);
+});
+
+test('mounted SFTP panel: version check, file selection, cancellation, confirmation and disconnect', async (t) => {
+  const filename = 'src/frontend/views/admin/components/OpsFiles.vue';
+  const { descriptor } = parse(file(filename), { filename });
+  const { content } = compileScript(descriptor, { id: 'ops-files', inlineTemplate: true });
+  const bundle = buildSync({
+    stdin: { contents: content, resolveDir: dirname(resolve(filename)) },
+    bundle: true, external: ['vue'], format: 'cjs', write: false,
+  });
+  let socket;
+  const sent = [];
+  class LocalSocket {
+    static OPEN = 1;
+    readyState = 1;
+    constructor(url, protocols) {
+      assert.equal(url, 'wss://test.invalid/ops/ws');
+      assert.deepEqual(protocols, ['cfsm.sftp.v1', 'once']);
+      this.protocol = protocols[0];
+      socket = this;
+    }
+    send(frame) { sent.push(JSON.parse(frame)); }
+    close() { this.readyState = 3; }
+  }
+  const module = {};
+  new Function('module', 'require', 'WebSocket', 'location', bundle.outputFiles[0].text)(
+    module, createRequire(import.meta.url), LocalSocket, { host: 'test.invalid' }
+  );
+  // Render the real SFC without a browser dependency. Retain the actual element
+  // refs and event handlers instead of inspecting script setup internals.
+  const nodes = new Set();
+  const renderer = createRenderer({
+    createElement(tag) {
+      const el = { tag, options: [], addEventListener() {} };
+      nodes.add(el);
+      return el;
+    },
+    createText: (text) => ({ text }), createComment: () => ({}),
+    setElementText(el, text) { el.text = text; }, setText(el, text) { el.text = text; },
+    patchProp(el, key, _, value) { el[key] = value; },
+    insert(el, parent, anchor) {
+      el.parent = parent;
+      const siblings = (parent.children ||= []);
+      siblings.splice(anchor ? siblings.indexOf(anchor) : siblings.length, 0, el);
+    },
+    remove(el) {
+      const siblings = el.parent.children;
+      siblings.splice(siblings.indexOf(el), 1);
+      for (const node of nodes) {
+        for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+          if (ancestor === el) nodes.delete(node);
+        }
+      }
+    },
+    parentNode: (el) => el.parent,
+    nextSibling(el) {
+      const siblings = el.parent.children;
+      return siblings[siblings.indexOf(el) + 1];
+    },
+  });
+  let version = 'old';
+  const target = { server: 'a', version: 'v1', username: 'test', host: '1.2.3.4', port: 22 };
+  const app = renderer.createApp(module.exports.default, {
+    target,
+    request: async (action, data) => {
+      assert.equal(action, 'files-ticket');
+      assert.deepEqual(data, { server: 'a' });
+      return { ticket: 'once', version };
+    },
+  });
+  app.mount({});
+  t.after(() => app.unmount());
+  const find = (key, value) => [...nodes].find((n) => n[key] === value);
+  const submit = async () => {
+    const password = find('type', 'password');
+    password.value = 'temporary';
+    await find('tag', 'form').onSubmit({ preventDefault() {} });
+    assert.equal(password.value, '');
+    await nextTick();
+  };
+  await submit();
+  assert.equal(socket, undefined);
+  version = target.version;
+  await submit();
+  socket.onopen();
+  assert.deepEqual(sent.shift(), { type: 'auth', method: 'password', credential: 'temporary' });
+  const reply = (msg) => socket.onmessage({ data: JSON.stringify(msg) });
+  await reply({ type: 'ready' });
+  assert.deepEqual(sent.shift(), { type: 'list', path: '' });
+  await reply({ type: 'list', path: '', entries: [], truncated: false });
+  const choose = () => find('type', 'file').onChange({ target: { files: [new File(['abc'], 'sample')] } });
+  choose();
+  await nextTick();
+  find('text', '取消').onClick();
+  await nextTick();
+  assert.equal(sent.length, 0);
+  choose();
+  await nextTick();
+  assert.equal(sent.length, 0);
+  find('text', '确认新建上传').onClick();
+  assert.deepEqual(sent, [{ type: 'upload', path: 'sample', confirmed: true, size: 3 }]);
+  find('text', '断开').onClick();
+  await nextTick();
+  assert.equal(socket.readyState, 3);
+  assert.match(find('role', 'status').text, /核查/);
+});
+
 test('password helper emits only a compatible salted verifier and rejects short or multiline input', async () => {
   const run = (input) =>
     spawnSync(process.execPath, ['scripts/hash-ops-password.js'], { input, encoding: 'utf8' });
