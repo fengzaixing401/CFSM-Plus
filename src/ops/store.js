@@ -4,7 +4,6 @@ const tables = [
   `CREATE TABLE IF NOT EXISTS ops_sessions (
     sid TEXT PRIMARY KEY, admin TEXT NOT NULL, csrf TEXT NOT NULL, expires INTEGER NOT NULL,
     config TEXT NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS ops_rate (bucket TEXT PRIMARY KEY, attempts INTEGER, expires INTEGER)`,
   `CREATE TABLE IF NOT EXISTS ops_tokens (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT UNIQUE NOT NULL,
     expires INTEGER NOT NULL, revoked INTEGER)`,
@@ -40,7 +39,6 @@ export async function cleanupOps(db) {
     return;
   const now = Date.now();
   await db.batch([
-    db.prepare('DELETE FROM ops_rate WHERE expires <= ?').bind(now),
     db.prepare('DELETE FROM ops_sessions WHERE expires <= ?').bind(now),
     db
       .prepare(
@@ -61,9 +59,9 @@ export async function digest(value) {
   return Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, '0')).join('');
 }
 
-// Session authority is scoped to this deployment's trusted origin and verifier.
+// Version the binding: sessions issued under the old unlock flow cannot carry over.
 export function sessionConfig(env) {
-  return digest(JSON.stringify([env.OPS_ORIGIN, env.OPS_PASSWORD_HASH]));
+  return digest(JSON.stringify(['admin-session-v1', env.OPS_ORIGIN, env.OPS_ENABLED ?? 'true']));
 }
 
 export function reply(data, status = 200, headers = {}) {

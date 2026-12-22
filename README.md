@@ -4,7 +4,9 @@
 
 基于 Cloudflare Workers、D1 和 Durable Objects 的轻量级多服务器监控面板。
 
-**本分支新增可选的 [WebSSH、SFTP 和只读 MCP](docs/operations.md)**。在内置后台按主机连接终端、浏览与传输小文件，或单独授权监控读取。默认关闭，不需要额外网关，不改探针。
+**本分支新增可选的 [WebSSH、SFTP 和只读 MCP](docs/operations.md)**。设置可信 HTTPS 来源 `OPS_ORIGIN` 后，登录 CFSM 管理后台即可打开「运维 · MCP」，无需额外的运维口令。管理员须设置独立后台密码；SSH/SFTP 仍需服务器凭据，MCP 客户端仍需单独授权。未配置来源时默认关闭，不需要额外网关，不改探针。
+
+> 旧版若通过删除运维口令停用功能，但保留了 `OPS_ORIGIN`，请在升级前设置 `OPS_ENABLED=false`，否则升级后会启用运维入口。
 
 <p>
   <a href="README.md">简体中文</a>

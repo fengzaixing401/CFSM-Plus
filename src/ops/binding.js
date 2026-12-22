@@ -1,4 +1,4 @@
-import { deny } from './store.js';
+import { deny, record } from './store.js';
 
 // The DO receives only server-side identifiers. Do not forward browser headers,
 // admin cookies or the MCP bearer token to a terminal.
@@ -17,18 +17,38 @@ export function terminalRequest(env, sid, path, server, ticket, protocol = 'cfsm
   return binding.get(binding.idFromName(sid)).fetch(new Request('https://terminal.internal/' + path, init));
 }
 
+const activeSessions = (db) => db.prepare('SELECT sid FROM ops_sessions WHERE expires>? LIMIT 32').bind(Date.now());
+
+async function closeSessions(env, sessions, server) {
+  if (!env.OPS_TERMINAL) return;
+  // The DB change is authoritative. Periodic checks also cover notification failure.
+  for (let i = 0; i < sessions.length; i += 4) {
+    await Promise.allSettled(
+      sessions.slice(i, i + 4).map(async ({ sid }) => terminalRequest(env, sid, 'close', server))
+    );
+  }
+}
+
+export async function saveAndRevokeOps(env, write) {
+  const db = env.DB;
+  if (!env.OPS_ORIGIN || !(await db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_sessions'`).first()))
+    return write.run();
+  // An open SSH/SFTP connection no longer sends the admin cookie. Revoke all
+  // browser sessions in the same transaction, leaving client grants untouched.
+  const [, sessions] = await db.batch([
+    write,
+    activeSessions(db),
+    db.prepare('DELETE FROM ops_sessions'),
+    record(db, 'admin', 'session.credentials_changed'),
+  ]);
+  await closeSessions(env, sessions.results);
+}
+
 export async function invalidateHost(env, server) {
   if (!env.OPS_ORIGIN || !env.OPS_TERMINAL) return;
-  // The DB change is authoritative. Periodic checks also cover notification failure.
   try {
-    const { results } = await env.DB.prepare('SELECT sid FROM ops_sessions WHERE expires>? LIMIT 32')
-      .bind(Date.now())
-      .all();
-    for (let i = 0; i < results.length; i += 4) {
-      await Promise.allSettled(
-        results.slice(i, i + 4).map(({ sid }) => terminalRequest(env, sid, 'close', server))
-      );
-    }
+    const { results } = await activeSessions(env.DB).all();
+    await closeSessions(env, results, server);
   } catch {
     /* No ops schema on monitoring-only installations. */
   }

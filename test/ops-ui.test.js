@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { buildSync } from 'esbuild';
 import { compileScript, parse } from 'vue/compiler-sfc';
-import { createRenderer, nextTick } from 'vue';
+import { createRenderer, h, nextTick } from 'vue';
 import { serveFrontend } from '../src/handlers/frontend.js';
-import { hashPassword, verifyPasswordHash } from '../src/utils/common.js';
 
 const file = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 test('SFTP is lazy-loaded in the trusted panel with no HTML preview or local storage', () => {
@@ -46,38 +44,7 @@ test('mounted SFTP panel: version check, file selection, cancellation, confirmat
   new Function('module', 'require', 'WebSocket', 'location', bundle.outputFiles[0].text)(
     module, createRequire(import.meta.url), LocalSocket, { host: 'test.invalid' }
   );
-  // Render the real SFC without a browser dependency. Retain the actual element
-  // refs and event handlers instead of inspecting script setup internals.
-  const nodes = new Set();
-  const renderer = createRenderer({
-    createElement(tag) {
-      const el = { tag, options: [], addEventListener() {} };
-      nodes.add(el);
-      return el;
-    },
-    createText: (text) => ({ text }), createComment: () => ({}),
-    setElementText(el, text) { el.text = text; }, setText(el, text) { el.text = text; },
-    patchProp(el, key, _, value) { el[key] = value; },
-    insert(el, parent, anchor) {
-      el.parent = parent;
-      const siblings = (parent.children ||= []);
-      siblings.splice(anchor ? siblings.indexOf(anchor) : siblings.length, 0, el);
-    },
-    remove(el) {
-      const siblings = el.parent.children;
-      siblings.splice(siblings.indexOf(el), 1);
-      for (const node of nodes) {
-        for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
-          if (ancestor === el) nodes.delete(node);
-        }
-      }
-    },
-    parentNode: (el) => el.parent,
-    nextSibling(el) {
-      const siblings = el.parent.children;
-      return siblings[siblings.indexOf(el) + 1];
-    },
-  });
+  const { renderer, find } = testRenderer();
   let version = 'old';
   const target = { server: 'a', version: 'v1', username: 'test', host: '1.2.3.4', port: 22 };
   const app = renderer.createApp(module.exports.default, {
@@ -90,7 +57,6 @@ test('mounted SFTP panel: version check, file selection, cancellation, confirmat
   });
   app.mount({});
   t.after(() => app.unmount());
-  const find = (key, value) => [...nodes].find((n) => n[key] === value);
   const submit = async () => {
     const password = find('type', 'password');
     password.value = 'temporary';
@@ -125,26 +91,112 @@ test('mounted SFTP panel: version check, file selection, cancellation, confirmat
   assert.match(find('role', 'status').text, /核查/);
 });
 
-test('password helper emits only a compatible salted verifier and rejects short or multiline input', async () => {
-  const run = (input) =>
-    spawnSync(process.execPath, ['scripts/hash-ops-password.js'], { input, encoding: 'utf8' });
-  const password = crypto.randomUUID();
-  const res = run(password + '\r\n');
-  assert.equal(res.status, 0);
-  assert.equal(res.stderr, '');
-  assert.equal(res.stdout.includes(password), false);
-  assert.ok((await verifyPasswordHash(password, res.stdout.trim())).valid);
-  for (const invalid of ['short', password + '\n' + password]) {
-    const rejected = run(invalid);
-    assert.equal(rejected.status, 1);
-    assert.equal(rejected.stdout, '');
-  }
+// Render the real SFC without a browser dependency, retaining refs and events.
+function testRenderer() {
+  const nodes = new Set();
+  const body = {};
+  const renderer = createRenderer({
+    querySelector: () => body,
+    createElement(tag) {
+      const el = { tag, options: [], addEventListener() {}, showModal() {}, close() { this.onClose?.(); } };
+      nodes.add(el);
+      return el;
+    },
+    createText: (text) => ({ text }), createComment: () => ({}),
+    setElementText(el, text) { el.text = text; }, setText(el, text) { el.text = text; },
+    patchProp(el, key, _, value) { el[key] = value; },
+    insert(el, parent, anchor) {
+      el.parent = parent;
+      const siblings = (parent.children ||= []);
+      siblings.splice(anchor ? siblings.indexOf(anchor) : siblings.length, 0, el);
+    },
+    remove(el) {
+      const siblings = el.parent.children;
+      siblings.splice(siblings.indexOf(el), 1);
+      for (const node of nodes) {
+        for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+          if (ancestor === el) nodes.delete(node);
+        }
+      }
+    },
+    parentNode: (el) => el.parent,
+    nextSibling(el) {
+      const siblings = el.parent.children;
+      return siblings[siblings.indexOf(el) + 1];
+    },
+  });
+  const find = (key, value) => [...nodes].find((n) => n[key] === value);
+  return { renderer, find };
+}
+
+test('mounted ops panel opens the requested tab without a password, rechecks login and reports missing setup', async (t) => {
+  const filename = 'src/frontend/views/admin/components/OpsPanel.vue';
+  const { descriptor } = parse(file(filename), { filename });
+  const { content } = compileScript(descriptor, { id: 'ops-panel', inlineTemplate: true });
+  const bundle = buildSync({
+    stdin: { contents: content, resolveDir: dirname(resolve(filename)) },
+    bundle: true, external: ['vue', '*.vue'], format: 'cjs', write: false,
+  });
+  const calls = [];
+  let denied = false;
+  const fetch = async (url, options) => {
+    calls.push([url, options.credentials, options.headers['X-Ops-CSRF'], options.body]);
+    if (url === '/ops/ticket') return Response.json({ error: 'admin_required' }, { status: 401 });
+    if (denied) return Response.json({ error: 'admin_password_required' }, { status: 403 });
+    if (url === '/ops/session') return Response.json({ csrf: 'test-csrf', expires: Date.now() + 60000 });
+    return Response.json({ hosts: [{ server: 'a', version: 'v1' }], tokens: [], events: [] });
+  };
+  // The terminal normally catches ticket errors itself, but it is unmounted
+  // when authorization expires. The parent must retain the recovery message.
+  const require = createRequire(import.meta.url);
+  const child = {
+    props: ['request'],
+    render() {
+      return h('button', { onClick: () => this.request('ticket', { server: 'a' }).catch(() => {}) }, '申请票据');
+    },
+  };
+  const load = (id) => id === 'vue' ? { ...require(id), defineAsyncComponent: () => child } : require(id);
+  const module = {};
+  new Function('module', 'require', 'fetch', 'location', bundle.outputFiles[0].text)(
+    module, load, fetch, { origin: 'https://ops.example.org' }
+  );
+  const { renderer, find } = testRenderer();
+  const app = renderer.createApp(module.exports.default, { servers: [{ id: 'a', name: 'demo' }] });
+  const panel = app.mount({});
+  t.after(() => app.unmount());
+  assert.equal(calls.length, 0);
+  await panel.open('audit');
+  await nextTick();
+  assert.deepEqual(calls, [
+    ['/ops/session', 'same-origin', '', '{}'],
+    ['/ops/state', 'same-origin', 'test-csrf', '{}'],
+  ]);
+  assert.ok(find('text', '刷新'));
+  assert.equal(find('type', 'password'), undefined);
+  assert.equal(find('text', '锁定'), undefined);
+  find('tag', 'dialog').close();
+  await nextTick();
+  denied = true;
+  await panel.open('clients');
+  await nextTick();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2][0], '/ops/session');
+  assert.equal(find('tag', 'nav'), undefined);
+  assert.match(find('role', 'status').text, /管理员.*密码/);
+  find('tag', 'dialog').close();
+  await nextTick();
+  denied = false;
+  await panel.open('terminal');
+  await nextTick();
+  await find('text', '申请票据').onClick();
+  await nextTick();
+  assert.equal(find('tag', 'nav'), undefined);
+  assert.match(find('role', 'status')?.text || '', /重新登录/);
 });
 
 test('trusted origin forces built-in assets and excludes themes, snippets and cross-site API config', async () => {
   const env = {
     OPS_ORIGIN: 'https://ops.example.org',
-    OPS_PASSWORD_HASH: await hashPassword('temporary test passphrase'),
     API_BASE: 'https://other.example.org',
     ASSETS: { fetch: async () => new Response(file('index.html')) },
   };
@@ -173,12 +225,13 @@ test('trusted origin forces built-in assets and excludes themes, snippets and cr
   const publicHtml = await (await page('https://public.example.org/admin')).text();
   assert.match(publicHtml, /untrusted/);
   assert.doesNotMatch(publicHtml, /cfsm-ops/);
+  env.OPS_ENABLED = 'false';
+  assert.doesNotMatch(await (await page(env.OPS_ORIGIN + '/admin')).text(), /cfsm-ops|untrusted/);
 });
 
 test('public origin still serves theme HTML and assets without injecting ops access', async (t) => {
   const env = {
     OPS_ORIGIN: 'https://ops.example.org',
-    OPS_PASSWORD_HASH: await hashPassword('temporary test passphrase'),
   };
   const settings = { theme_url: 'https://github.com/user/repo/tree/main' };
   const fetchTheme = t.mock.method(

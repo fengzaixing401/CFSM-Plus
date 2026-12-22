@@ -272,7 +272,7 @@ async function dispatchPasskeyAction({ request, env, sys, data }) {
       WHERE id = ? AND rp_id = ? AND counter = ?
     `).bind(counter, Date.now(), row.id, rpID, row.counter).run();
     if (!updated.meta?.changes) return createBadRequestResponse('passkeyVerificationFailed');
-    return loginResponse(request, sys, await generateToken(env, sys));
+    return loginResponse(request, sys, await generateToken(env, sys, origin));
   }
 
   if (data.action === 'passkey_list') {

@@ -1,20 +1,12 @@
 <template>
   <Teleport to="body">
-    <dialog ref="dialog" class="ops" aria-labelledby="ops-title" @cancel.prevent="dismiss" @close="resetView">
+    <dialog ref="dialog" class="ops" aria-labelledby="ops-title" @cancel.prevent="dismiss" @close="clear">
       <header>
         <strong id="ops-title"><span>CFSM</span> / 运维管理</strong>
-        <button v-if="csrf" class="btn" @click="lock" :disabled="busy">锁定</button>
         <button class="btn" :disabled="busy" aria-label="关闭运维管理" @click="dismiss">关闭</button>
       </header>
-      <form v-if="!csrf" @submit.prevent="unlock" class="unlock">
-        <h3>验证运维身份</h3>
-        <p>使用独立运维口令。解锁后会话最长有效 30 分钟。</p>
-        <label
-          >运维口令<input v-model="password" type="password" autocomplete="off" required autofocus
-        /></label>
-        <button class="btn btn-green" :disabled="busy">{{ busy ? '验证中…' : '解锁' }}</button>
-      </form>
-      <template v-else>
+      <p v-if="!ready && busy" role="status">正在加载运维管理…</p>
+      <template v-if="ready">
         <nav>
           <button
             v-for="(label, key) in tabs"
@@ -145,7 +137,7 @@ const tabs = { host: '运维配置', terminal: '终端', files: '文件', client
 const dialog = ref(),
   tab = ref(''),
   serverId = ref(''),
-  password = ref(''),
+  ready = ref(false),
   csrf = ref('')
 const active = ref(false),
   busy = ref(false),
@@ -179,21 +171,18 @@ function forgetToken() {
   issued.value = ''
   copied.value = false
 }
-function resetView() {
-  tab.value = ''
-  active.value = false
-  password.value = ''
-  message.value = ''
-  forgetToken()
-}
 function clear() {
   generation++
   clearTimeout(timer)
+  ready.value = false
+  tab.value = ''
+  active.value = false
+  message.value = ''
+  forgetToken()
   csrf.value = ''
   state.value = empty()
   grants.value = []
   form.value = {}
-  resetView()
 }
 onUnmounted(clear)
 function leaveConnection() {
@@ -221,12 +210,20 @@ async function request(action, body = {}) {
   })
   const data = await res.json()
   if (epoch !== generation) throw new Error('运维会话已失效。')
-  if (res.status === 401) clear()
+  if (res.status === 401 || data.error === 'admin_password_required') {
+    // Clearing the session unmounts the terminal/file tab that requested the ticket.
+    // Keep the recovery message in the parent even when the child catches the error.
+    clear()
+    if (data.error === 'admin_password_required')
+      message.value = '请在后台设置独立的管理员密码，不要复用探针密钥或 App 口令。保存后请重新登录。'
+    else if (data.error === 'session_required') message.value = '运维会话已过期，请关闭后重新打开面板。'
+    else message.value = '请在当前域名重新登录 CFSM 管理后台。'
+    throw new Error(message.value)
+  }
   if (!res.ok)
     throw new Error(
       {
-        401: '请重新登录或解锁运维。',
-        403: '口令不正确或授权已失效。',
+        403: '无权执行此操作，请检查授权或重新打开面板。',
         429: '操作过于频繁或连接数已达上限。',
         400: '请核对主机、端口、指纹和授权范围。',
       }[res.status] || '运维服务不可用，请检查配置。'
@@ -260,18 +257,13 @@ function select(key) {
   if (key === 'audit') run(refresh)
 }
 function open(key, server) {
+  if (busy.value) return
+  clear()
   serverId.value = server?.id || props.servers[0]?.id || ''
-  tab.value = key
-  loadHost()
+  tab.value = key || 'clients'
   dialog.value.showModal()
-  if (csrf.value) run(refresh)
-}
-defineExpose({ open })
-const unlock = () =>
-  run(async () => {
-    const promise = request('unlock', { password: password.value })
-    password.value = ''
-    const data = await promise
+  return run(async () => {
+    const data = await request('session')
     csrf.value = data.csrf
     timer = setTimeout(
       () => {
@@ -280,15 +272,11 @@ const unlock = () =>
       },
       Math.max(0, data.expires - Date.now())
     )
-    if (!tab.value) tab.value = 'clients'
     await refresh()
+    ready.value = true
   })
-const lock = () =>
-  run(async () => {
-    await request('lock')
-    clear()
-    dialog.value.close()
-  })
+}
+defineExpose({ open })
 const save = () =>
   run(async () => {
     await request('configure', { server: serverId.value, ...form.value })
@@ -389,10 +377,6 @@ form,
   display: grid;
   gap: 16px;
   margin: 18px 0;
-}
-.unlock {
-  max-width: 430px;
-  margin: 36px auto;
 }
 .ops p,
 .ops small {

@@ -1,5 +1,5 @@
-import { getAuthenticatedToken } from '../middleware/auth.js';
-import { PASSWORD_HASH_ITERATIONS, verifyPasswordHash } from '../utils/common.js';
+import { getOpsAdmin } from '../middleware/auth.js';
+import { verifyPasswordHash } from '../utils/common.js';
 import { isValidJwtSecret, loadSiteSettings } from '../utils/settings.js';
 import { audit, deny, digest, initOps, randomKey, readJson, record, reply, sessionConfig } from './store.js';
 import { handleMcp } from './mcp.js';
@@ -21,51 +21,32 @@ export function opsOrigin(url, env) {
 }
 
 export function opsEnabled(url, env) {
-  const hash = env.OPS_PASSWORD_HASH || '';
-  return (
-    opsOrigin(url, env) &&
-    /^pbkdf2_sha256\$\d+\$[a-f0-9]{32}\$[a-f0-9]{64}$/.test(hash) &&
-    Number(hash.split('$')[1]) === PASSWORD_HASH_ITERATIONS
-  );
+  return opsOrigin(url, env) && String(env.OPS_ENABLED ?? 'true') === 'true';
 }
 
-async function unlock(req, env, admin, password, sys) {
+// Note: .agents/notes/implemented/architecture/2026-12-21-cfsm-cloudflare-first.md
+// A tab can recover its CSRF token using the HttpOnly session cookie, without
+// rotating the session (and dropping another tab's live SSH connection).
+const sessionCsrf = (key) => digest('cfsm-ops-csrf:' + key);
+
+async function startSession(env, admin, sys, binding, config) {
   const db = env.DB;
-  await initOps(db);
-  const bucket = await digest(req.headers.get('CF-Connecting-IP') || 'local');
-  const now = Date.now();
-  const rate = await db
-    .prepare(
-      `INSERT INTO ops_rate VALUES (?,1,?) ON CONFLICT(bucket) DO UPDATE SET
-    attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
-    expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END RETURNING attempts`
-    )
-    .bind(bucket, now + 60000, now, now)
-    .first();
-  if (rate.attempts > 5) return deny(429, 'rate_limited');
-  if (
-    typeof password !== 'string' ||
-    password.length < 12 ||
-    password.length > 512 ||
-    password === env.API_SECRET ||
-    password === sys.app_password ||
-    !(await verifyPasswordHash(password, env.OPS_PASSWORD_HASH)).valid ||
-    (sys.password && (await verifyPasswordHash(password, sys.password)).valid)
-  ) {
-    await audit(db, 'admin', 'unlock', null, 'denied');
-    return deny();
+  for (const shared of [env.API_SECRET, sys.app_password]) {
+    if (!shared) continue;
+    const check = await verifyPasswordHash(shared, sys.password);
+    if (check.valid || check.algorithm === 'unknown') return deny(403, 'admin_password_required');
   }
-  const key = randomKey(),
-    csrf = randomKey();
-  const expires = Math.min(now + 1800000, JSON.parse(atob(admin.split('.')[1])).exp * 1000);
-  if (!Number.isFinite(expires) || expires <= now) return deny();
-  const binding = await digest(admin);
+  const key = randomKey();
+  const csrf = await sessionCsrf(key);
+  const expires = Math.min(Date.now() + 1800000, admin.expires);
+  if (expires <= Date.now()) return deny(401, 'admin_required');
+  await initOps(db);
   await db.batch([
     db.prepare('DELETE FROM ops_sessions WHERE admin=?').bind(binding),
     db
       .prepare('INSERT INTO ops_sessions VALUES (?,?,?,?,?)')
-      .bind(await digest(key), binding, await digest(csrf), expires, await sessionConfig(env)),
-    record(db, 'admin', 'unlock'),
+      .bind(await digest(key), binding, await digest(csrf), expires, config),
+    record(db, 'admin', 'session.start'),
   ]);
   return reply({ csrf, expires }, 200, { 'Set-Cookie': sessionCookie(key) });
 }
@@ -75,8 +56,9 @@ export async function endOpsSession(req, env) {
   if (!opsOrigin(new URL(req.url), env)) return '';
   if (key) {
     const sid = await digest(key);
-    await env.DB.prepare('DELETE FROM ops_sessions WHERE sid=?').bind(sid).run();
+    const result = await env.DB.prepare('DELETE FROM ops_sessions WHERE sid=?').bind(sid).run();
     if (env.OPS_TERMINAL) await terminalRequest(env, sid, 'close').catch(() => {});
+    if (result.meta.changes) await audit(env.DB, 'admin', 'session.logout');
   }
   return sessionCookie('');
 }
@@ -113,13 +95,8 @@ async function issue(db, { name, servers, days }) {
   return reply({ id, token });
 }
 
-async function manage(req, env, path, data, session) {
+async function manage(env, path, data, session) {
   const db = env.DB;
-  if (path === '/ops/lock') {
-    const clear = await endOpsSession(req, env);
-    await audit(db, 'admin', 'lock');
-    return reply({ ok: true }, 200, { 'Set-Cookie': clear });
-  }
   if (path === '/ops/state') {
     const [hosts, tokens, events] = await db.batch([
       db.prepare('SELECT server,host,port,username,fingerprint,version FROM ops_hosts'),
@@ -190,20 +167,27 @@ export async function routeOps(req, env) {
     const upgrade =
       path === '/ops/ws' && req.method === 'GET' && req.headers.get('Upgrade')?.toLowerCase() === 'websocket';
     if (!upgrade && req.method !== 'POST') return deny(405, 'method');
-    const sys = await loadSiteSettings(env.DB, { forceRefresh: true });
+    const sys = await loadSiteSettings(env.DB, { requireFresh: true });
     if (!isValidJwtSecret(sys.jwt_secret)) return deny(503, 'not_configured');
-    const admin = await getAuthenticatedToken(req, env, sys);
+    const admin = await getOpsAdmin(req, env, sys);
     if (!admin) return deny(401, 'admin_required');
+    if (admin.passwordRequired) return deny(403, 'admin_password_required');
     const data = upgrade ? null : await readJson(req);
     if (data instanceof Response) return data;
-    if (path === '/ops/unlock') return await unlock(req, env, admin, data.password, sys);
+    const binding = await digest(admin.token);
+    const config = await sessionConfig(env);
     const key = cookieKey(req);
     const session =
       key &&
       (await env.DB.prepare('SELECT * FROM ops_sessions WHERE sid=? AND admin=? AND config=? AND expires>?')
-        .bind(await digest(key), await digest(admin), await sessionConfig(env), Date.now())
+        .bind(await digest(key), binding, config, Date.now())
         .first());
-    if (!session) return deny(401, 'unlock_required');
+    if (path === '/ops/session') {
+      if (Object.keys(data).length) return deny(400, 'invalid_request');
+      if (session) return reply({ csrf: await sessionCsrf(key), expires: session.expires });
+      return await startSession(env, admin, sys, binding, config);
+    }
+    if (!session) return deny(401, 'session_required');
     if (upgrade) {
       const protocols = req.headers.get('Sec-WebSocket-Protocol') || '';
       const match = /^(cfsm\.(?:sftp\.)?v1),\s*([a-f0-9]{64})$/.exec(protocols);
@@ -211,7 +195,7 @@ export async function routeOps(req, env) {
       return await terminalRequest(env, session.sid, 'ws', null, match[2], match[1]);
     }
     if ((await digest(req.headers.get('X-Ops-CSRF') || '')) !== session.csrf) return deny();
-    return await manage(req, env, path, data, session);
+    return await manage(env, path, data, session);
   } catch {
     return deny(503, 'ops_unavailable');
   }

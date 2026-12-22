@@ -745,7 +745,7 @@ async function ensurePersistedJwtSecret(db, result, siteOptions) {
 }
 
 export async function loadSiteSettings(db, options = {}) {
-  const forceRefresh = options === true || Boolean(options && options.forceRefresh);
+  const forceRefresh = options === true || options?.forceRefresh || options?.requireFresh;
   const now = Date.now();
   if (!forceRefresh && cachedSiteSettings && now < siteSettingsCacheExpiry) {
     debug('Settings缓存命中');
@@ -797,6 +797,7 @@ export async function loadSiteSettings(db, options = {}) {
     result.ua = sanitizeUserAgent(result.ua);
     result.app_password = normalizeAppPassword(result.app_password);
   } catch (e) {
+    if (options?.requireFresh) throw e;
     console.error('加载站点设置失败:', e);
     if (cachedSiteSettings) {
       // 保留上次配置，避免 D1 抖动把通知等设置重置为默认值。
@@ -934,7 +935,7 @@ export async function loadSettings(db) {
   return { ...defaults, ...siteSettings, ...appearanceOptions };
 }
 
-export async function saveSiteOptions(db, updates) {
+export async function saveSiteOptions(db, updates, onCredentialsChange) {
   const siteRow = await db.prepare(
     "SELECT value FROM settings WHERE key = 'site_options'"
   ).first();
@@ -946,7 +947,8 @@ export async function saveSiteOptions(db, updates) {
     ? await loadLegacySettings(db, SITE_FIELDS)
     : {};
   
-  const merged = { ...legacySiteOptions, ...existingSiteOptions, ...updates };
+  const previous = { ...legacySiteOptions, ...existingSiteOptions };
+  const merged = { ...previous, ...updates };
   const siteOptions = {};
   for (const field of SITE_FIELDS) {
     if (field in merged) siteOptions[field] = merged[field];
@@ -973,9 +975,15 @@ export async function saveSiteOptions(db, updates) {
   siteOptions.ua = sanitizeUserAgent(siteOptions.ua);
   siteOptions.app_password = normalizeAppPassword(siteOptions.app_password);
   
-  await db.prepare(
+  const write = db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-  ).bind('site_options', JSON.stringify(siteOptions)).run();
+  ).bind('site_options', JSON.stringify(siteOptions));
+  const credentialsChanged = ['username', 'password', 'jwt_secret', 'app_password'].some(
+    field => (previous[field] ?? '') !== (siteOptions[field] ?? '')
+  );
+  // Let the caller commit the new credentials and session revocation together.
+  if (credentialsChanged && onCredentialsChange) await onCredentialsChange(write);
+  else await write.run();
   
   clearSiteSettingsCache();
   return siteOptions;

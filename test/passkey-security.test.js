@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateToken } from '../src/middleware/auth.js';
+import { generateToken, getOpsAdmin } from '../src/middleware/auth.js';
+import { hashPassword } from '../src/utils/common.js';
 import { handleAdminAPI } from '../src/handlers/admin.js';
 import { createAuthenticator } from './passkey-authenticator.js';
 import { createPasskeyTestDb } from './passkey-d1.js';
@@ -322,5 +323,19 @@ test('Passkey registration and authentication enforce WebAuthn security', { skip
     });
     assert.equal(login.status, 200, JSON.stringify(login));
     assert.ok(login.body.token);
+  });
+
+  await t.test('a trusted Passkey login with an independent admin password grants ops access', async () => {
+    env.OPS_ORIGIN = 'https://example.com';
+    sys.password = await hashPassword(crypto.randomUUID());
+    const { challengeId, options } = (await request('passkey_login_options')).body;
+    const login = await request('passkey_login_verify', {
+      challengeId, credential: backup.assertion({ challenge: options.challenge, counter: 2 })
+    });
+    assert.equal(login.status, 200);
+    const req = new Request(env.OPS_ORIGIN + '/ops/session', {
+      headers: { Cookie: login.headers.get('Set-Cookie').split(';')[0] }
+    });
+    assert.equal((await getOpsAdmin(req, env, sys))?.token, login.body.token);
   });
 });

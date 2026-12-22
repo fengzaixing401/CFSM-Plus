@@ -50,7 +50,7 @@ test('ticket is one-time, bound to active login and exact target version', async
     .bind(...Object.values(host))
     .run();
   const sid = 's';
-  const env = { DB: db, OPS_ORIGIN: 'https://ops.example.org', OPS_PASSWORD_HASH: 'test' };
+  const env = { DB: db, OPS_ORIGIN: 'https://ops.example.org' };
   await db
     .prepare(`INSERT INTO ops_sessions VALUES (?, 'a','b',?,?)`)
     .bind(sid, Date.now() + 60000, await sessionConfig(env))
@@ -82,9 +82,9 @@ test('ticket is one-time, bound to active login and exact target version', async
   obj.tickets.get(expired.ticket).expires = 0;
   assert.equal((await obj.consume(sid, expired.ticket)).status, 403);
   const disabled = await (await issue()).json();
-  delete env.OPS_PASSWORD_HASH;
+  delete env.OPS_ORIGIN;
   assert.equal((await obj.consume(sid, disabled.ticket)).status, 403);
-  env.OPS_PASSWORD_HASH = 'test';
+  env.OPS_ORIGIN = 'https://ops.example.org';
   const revoked = await (await issue()).json();
   await db.prepare('DELETE FROM ops_sessions').run();
   assert.equal((await obj.consume(sid, revoked.ticket)).status, 403);
