@@ -109,7 +109,7 @@ async function readTool(db, token, tool, { host, fresh }) {
 
 export async function handleMcp(request, db) {
   const bearer = /^Bearer (cfsm_[0-9a-f]{64})$/i.exec(request.headers.get('Authorization') || '');
-  // The schema is provisioned by the first authenticated unlock, not by public MCP requests.
+  // Only an authenticated admin session provisions the schema, never public MCP requests.
   const provisioned =
     bearer &&
     (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_tokens'").first());

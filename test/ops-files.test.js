@@ -31,7 +31,7 @@ async function fixture(t) {
     fingerprint: 'SHA256:' + pin.slice(0, 43), version: 'v1',
   };
   const db = await createPasskeyTestDb();
-  const env = { DB: db, OPS_ORIGIN: 'https://test.invalid', OPS_PASSWORD_HASH: 'test' };
+  const env = { DB: db, OPS_ORIGIN: 'https://test.invalid' };
   await db.prepare('CREATE TABLE servers(id TEXT PRIMARY KEY)').run();
   await db.prepare(`INSERT INTO servers VALUES ('test')`).run();
   await initOps(db);

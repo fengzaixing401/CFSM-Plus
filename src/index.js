@@ -417,10 +417,8 @@ export default {
         // 后续版本可以删掉region 字段，用于升级数据库提示
         return fetchHistoryData(env, request, id, hours, allColumns, sys);
       }},
-      { method: 'POST', path: '/admin/api', handler: async () => {
-        await ensureSiteSettings();
-        return handleAdminAPI(request, env, sys, ensureFullSettings, ctx);
-      }},
+      // The action determines whether login settings must bypass the cache.
+      { method: 'POST', path: '/admin/api', handler: () => handleAdminAPI(request, env, sys, ensureFullSettings, ctx) },
       { method: 'POST', path: '/updateDatabase', handler: async () => {
         await ensureSiteSettings();
         if (!await checkAuth(request, env, sys)) {

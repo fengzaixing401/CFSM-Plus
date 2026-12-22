@@ -111,7 +111,17 @@ async function verifyToken(token, env, sys) {
   }
 }
 
-export async function generateToken(env, sys) {
+// Bind ops access to the account at login, without putting the password hash
+// or other credentials in the readable JWT. A fallback login never gains it.
+async function opsLoginBinding(env, sys) {
+  const key = await generateKeyFromSecret(sys.jwt_secret);
+  const data = JSON.stringify(['cfsm-ops-login-v1', env.OPS_ORIGIN, sys.username || env.API_USER_NAME || 'admin',
+    sys.password, env.API_SECRET, sys.app_password || '']);
+  const tag = await crypto.subtle.sign(ALGORITHM, key, new TextEncoder().encode(data));
+  return btoa(String.fromCharCode(...new Uint8Array(tag)));
+}
+
+export async function generateToken(env, sys, loginOrigin) {
   const payload = {
     sub: 'admin',
     iat: Math.floor(Date.now() / 1000),
@@ -119,7 +129,21 @@ export async function generateToken(env, sys) {
   };
 
   const secret = getJwtSecret(env, sys);
+  if (loginOrigin && loginOrigin === env.OPS_ORIGIN && sys?.password && isValidJwtSecret(sys.jwt_secret)) {
+    payload.ops = await opsLoginBinding(env, sys);
+    payload.jti = crypto.randomUUID();
+  }
   return signJwt(payload, secret);
+}
+
+export async function getOpsAdmin(request, env, sys) {
+  const token = getCookieValue(request, AUTH_COOKIE_NAME);
+  if (!token || !isValidJwtSecret(sys.jwt_secret)) return null;
+  const payload = await verifyJwt(token, sys.jwt_secret);
+  if (payload?.sub !== 'admin' || !Number.isSafeInteger(payload.exp) || payload.exp * 1000 <= Date.now()) return null;
+  if (!sys.password) return { passwordRequired: true };
+  if (typeof payload.ops !== 'string' || !constantTimeEquals(payload.ops, await opsLoginBinding(env, sys))) return null;
+  return { token, expires: payload.exp * 1000 };
 }
 
 // Return the credential that actually authenticated the request so sensitive

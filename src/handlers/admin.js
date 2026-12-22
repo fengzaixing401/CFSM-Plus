@@ -15,7 +15,7 @@ import { scheduleAgentConfigChanged, scheduleAgentReportModeChanged } from '../u
 import { detectBillingCycle, detectCurrencySymbol, normalizeBillingCycle, normalizeCurrency, normalizePrice, renewExpireDateIfNeeded } from '../utils/serverBilling.js';
 import { THEME_PREVIEW_AUTH_TTL_SECONDS } from '../utils/config.js';
 import { handlePasskeyAction } from './passkey.js';
-import { invalidateHost } from '../ops/binding.js';
+import { invalidateHost, saveAndRevokeOps } from '../ops/binding.js';
 import { endOpsSession, opsOrigin } from '../ops/router.js';
 
 const PING_NODE_FIELDS = ['custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4'];
@@ -516,7 +516,7 @@ async function handleLoginAction({ request, env, sys, data }) {
   if (credentialResult.needsPasswordUpgrade) {
     try {
       const upgradedPasswordHash = await hashPassword(password);
-      await saveSiteOptions(env.DB, { password: upgradedPasswordHash });
+      await saveSiteOptions(env.DB, { password: upgradedPasswordHash }, write => saveAndRevokeOps(env, write));
       if (sys) {
         sys.password = upgradedPasswordHash;
       }
@@ -526,7 +526,7 @@ async function handleLoginAction({ request, env, sys, data }) {
   }
 
   try {
-    const token = await generateToken(env, sys);
+    const token = await generateToken(env, sys, new URL(request.url).origin);
     return createSuccessResponseWithCookies({
       success: true,
       token: token,
@@ -865,6 +865,12 @@ async function applyImportedSettings({ env, sys, settings }) {
 export async function handleAdminAPI(request, env, sys, loadFullSettings = null, ctx = null) {
   try {
     const data = await request.json();
+    if (!sys) {
+      // A different Worker may have just changed credentials. Validate the login
+      // against the same current account settings required by /ops/session.
+      const login = ['login', 'passkey_login_options', 'passkey_login_verify'].includes(data.action);
+      sys = await loadSiteSettings(env.DB, { requireFresh: login && opsOrigin(new URL(request.url), env) });
+    }
 
     const publicActionHandler = PUBLIC_ADMIN_ACTION_HANDLERS[data.action];
     if (publicActionHandler) {
@@ -1059,7 +1065,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
           }
         }
       }
-      await saveSiteOptions(env.DB, siteOptions);
+      await saveSiteOptions(env.DB, siteOptions, write => saveAndRevokeOps(env, write));
       // 保存设置后非致命补列：确保 servers 表的告警相关列存在，避免启用月流量阈值后
       // 告警状态因缺列无法持久化而重复发送通知。设置已保存成功，补列失败不回滚、不报错。
       try {

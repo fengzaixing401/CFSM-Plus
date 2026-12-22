@@ -5,14 +5,12 @@ import { buildSync } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { generateToken } from '../src/middleware/auth.js';
-import { hashPassword } from '../src/utils/common.js';
 import { initDatabase, weeklyCleanup } from '../src/database/schema.js';
 
 // Exercise the Worker/DO boundary in workerd. Never send an SSH auth frame:
 // TCP and PTY behavior is covered separately against a loopback-only SSH fixture.
 test(
-  'workerd: scoped SDK client, one-use WebSocket upgrade and immediate lock',
+  'workerd: single admin login, scoped SDK client, one-use WebSockets, logout and password change',
   { timeout: 30000 },
   async (t) => {
     const origin = 'https://ops.example.org';
@@ -21,7 +19,6 @@ test(
     const bindings = {
       API_SECRET: crypto.randomUUID(),
       OPS_ORIGIN: origin,
-      OPS_PASSWORD_HASH: await hashPassword(password),
     };
     const script = process.env.CFSM_WORKER_BUNDLE
       ? readFileSync(process.env.CFSM_WORKER_BUNDLE, 'utf8')
@@ -68,20 +65,35 @@ test(
         .timestamp,
       sampleTime
     );
-    const headers = {
-      Origin: origin,
-      Cookie: `cfsm_auth=${encodeURIComponent(await generateToken(bindings, sys))}`,
+    const headers = { Origin: origin, 'Content-Type': 'application/json' };
+    const admin = (data) => mf.dispatchFetch(origin + '/admin/api', {
+      method: 'POST', headers, body: JSON.stringify(data),
+    });
+    const login = async (password) => {
+      const res = await admin({ action: 'login', username: 'admin', password });
+      assert.equal(res.status, 200);
+      headers.Cookie = res.headers.get('Set-Cookie').split(';')[0];
     };
+    const save = (settings) => admin({ action: 'save_settings', settings });
     const post = (action, data = {}) =>
       mf.dispatchFetch(origin + '/ops/' + action, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
-    const unlocked = await post('unlock', { password });
-    assert.equal(unlocked.status, 200);
-    headers.Cookie += '; ' + unlocked.headers.get('Set-Cookie').split(';')[0];
-    headers['X-Ops-CSRF'] = (await unlocked.json()).csrf;
+    const openSession = async () => {
+      await login(password);
+      const session = await post('session');
+      assert.equal(session.status, 200);
+      headers.Cookie += '; ' + session.headers.get('Set-Cookie').split(';')[0];
+      headers['X-Ops-CSRF'] = (await session.json()).csrf;
+    };
+    await login(bindings.API_SECRET);
+    assert.equal((await post('session')).status, 403);
+    assert.equal((await save({ password })).status, 200);
+    assert.equal((await post('session')).status, 401, 'setting a password requires a fresh login');
+    assert.equal(await db.prepare(`SELECT 1 FROM sqlite_master WHERE name='ops_sessions'`).first(), null);
+    await openSession();
     const { token } = await (await post('issue', { name: 'SDK', servers: [server], days: 1 })).json();
     const client = new Client({ name: 'cfsm-test', version: '1' });
     await client.connect(
@@ -172,9 +184,22 @@ test(
     connection.webSocket.accept();
     assert.equal((await post('ticket', { server })).status, 429);
     assert.equal((await post('files-ticket', { server })).status, 429);
-    assert.equal((await post('lock')).status, 200);
+    assert.equal((await admin({ action: 'logout' })).status, 200);
     assert.equal((await closed).reason, 'revoked');
     assert.equal((await fileClosed).reason, 'revoked');
     assert.equal((await post('files-ticket', { server })).status, 401);
+
+    await openSession();
+    assert.equal((await save({ show_price: 'true', app_password: '' })).status, 200);
+    assert.equal((await post('state')).status, 200);
+    const live = await upgrade(origin, await fileTicket(), 'cfsm.sftp.v1');
+    assert.equal(live.status, 101);
+    const disconnected = new Promise((resolve) => live.webSocket.addEventListener('close', resolve));
+    live.webSocket.accept();
+    assert.equal((await save({ password: crypto.randomUUID() })).status, 200);
+    assert.equal(await db.prepare('SELECT 1 FROM ops_sessions').first(), null);
+    assert.equal((await post('session')).status, 401);
+    assert.equal((await disconnected).reason, 'revoked');
+    assert.ok(await db.prepare('SELECT 1 FROM ops_tokens WHERE revoked IS NULL').first());
   }
 );

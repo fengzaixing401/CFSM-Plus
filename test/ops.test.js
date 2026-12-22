@@ -4,6 +4,7 @@ import { Miniflare } from 'miniflare';
 import worker from '../src/index.js';
 import { generateToken } from '../src/middleware/auth.js';
 import { hashPassword } from '../src/utils/common.js';
+import { loadSiteSettings } from '../src/utils/settings.js';
 import { buildHistoryId } from '../src/database/indexOptimization.js';
 import { createHistoryTableSql } from '../src/utils/historyFields.js';
 import { cleanupOps } from '../src/ops/store.js';
@@ -12,7 +13,7 @@ const origin = 'https://ops.example.org';
 const a = crypto.randomUUID(),
   b = crypto.randomUUID();
 const password = crypto.randomUUID();
-const sys = { jwt_secret: crypto.randomUUID() };
+const sys = { jwt_secret: crypto.randomUUID(), password: await hashPassword(password) };
 
 async function fixture(t) {
   const mf = new Miniflare({ modules: true, script: 'export default {}', d1Databases: ['DB'] });
@@ -22,7 +23,6 @@ async function fixture(t) {
     DB: db,
     API_SECRET: crypto.randomUUID(),
     OPS_ORIGIN: origin,
-    OPS_PASSWORD_HASH: await hashPassword(password),
   };
   await db.batch([
     db.prepare('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)'),
@@ -33,7 +33,7 @@ async function fixture(t) {
     db.prepare(`INSERT INTO servers VALUES (?,'demo',1,0),(?,'demo',2,0)`).bind(a, b),
     db.prepare(createHistoryTableSql()),
   ]);
-  const admin = `cfsm_auth=${encodeURIComponent(await generateToken(env, sys))}`;
+  const admin = `cfsm_auth=${encodeURIComponent(await generateToken(env, sys, origin))}`;
   let cookie = admin,
     csrf = '';
   const pending = [];
@@ -54,24 +54,27 @@ async function fixture(t) {
       env,
       { waitUntil: (p) => pending.push(p) }
     );
-  async function unlock() {
-    const res = await post('/ops/unlock', { password });
+  async function openSession() {
+    const res = await post('/ops/session');
     assert.equal(res.status, 200);
     assert.match(res.headers.get('set-cookie'), /HttpOnly.*Secure.*SameSite=Strict/i);
     cookie = admin + '; ' + res.headers.get('set-cookie').split(';')[0];
-    csrf = (await res.json()).csrf;
+    const data = await res.json();
+    csrf = data.csrf;
     assert.ok(csrf);
+    assert.ok(data.expires > Date.now() && data.expires <= Date.now() + 1800000);
+    return data;
   }
   const issue = async () => {
     const res = await post('/ops/issue', { name: 'readonly', servers: [a], days: 1 });
     assert.equal(res.status, 200);
     return res.json();
   };
-  return { env, db, post, unlock, issue, pending };
+  return { env, db, post, openSession, issue, pending };
 }
 
-test('ops defaults off, requires independent authentication, same origin and CSRF', async (t) => {
-  const { post, env, unlock } = await fixture(t);
+test('ops requires a trusted origin, admin session and CSRF but no second password', async (t) => {
+  const { post, env, openSession } = await fixture(t);
   assert.equal((await post('/mcp')).status, 401);
   assert.equal((await post('/mcp', {}, { Authorization: 'Bearer cfsm_' + '0'.repeat(64) })).status, 401);
   assert.equal((await post('/ops/state')).status, 401);
@@ -80,46 +83,107 @@ test('ops defaults off, requires independent authentication, same origin and CSR
       .status,
     403
   );
-  assert.equal((await post('/ops/unlock', { password }, { Cookie: '' })).status, 401);
-  assert.equal((await post('/ops/unlock', { password: env.API_SECRET })).status, 403);
-  assert.equal(
-    (await post('/ops/unlock', { password }, { Origin: 'https://public.example.org' })).status,
-    403
-  );
-  await unlock();
+  assert.equal((await post('/ops/session', {}, { Cookie: '' })).status, 401);
+  assert.equal((await post('/ops/session', {}, { Origin: 'https://public.example.org' })).status, 403);
+  assert.equal((await post('/ops/session', {}, { Origin: '' })).status, 403);
+  assert.equal((await post('/ops/session', { password: env.API_SECRET })).status, 400);
+  const first = await openSession();
+  assert.deepEqual(await (await post('/ops/session')).json(), first, 'reopening does not replace active sessions');
+  assert.equal((await post('/ops/unlock', { password })).status, 404);
+  assert.equal((await post('/ops/lock')).status, 404);
   assert.equal((await post('/ops/state', {}, { 'X-Ops-CSRF': '' })).status, 403);
+  assert.equal((await post('/ops/issue', {}, { 'X-Ops-CSRF': '' })).status, 403);
   assert.equal((await post('/ops/state')).status, 200);
-  const oldHash = env.OPS_PASSWORD_HASH;
-  env.OPS_PASSWORD_HASH = await hashPassword(crypto.randomUUID());
-  assert.equal((await post('/ops/state')).status, 401);
-  env.OPS_PASSWORD_HASH = oldHash;
   assert.equal((await post('/ops/state', {}, { Cookie: '' })).status, 401);
-  assert.equal((await post('/ops/lock')).status, 200);
+  env.OPS_ENABLED = 'false';
+  for (const path of ['/ops/session', '/ops/state', '/mcp']) assert.equal((await post(path)).status, 404);
+  delete env.OPS_ENABLED;
+  assert.equal((await post('/admin/api', { action: 'logout' })).status, 200);
   assert.equal((await post('/ops/state')).status, 401);
   delete env.OPS_ORIGIN;
-  assert.equal((await post('/ops/unlock', { password })).status, 404);
+  assert.equal((await post('/ops/session')).status, 404);
   assert.equal((await post('/mcp')).status, 404);
 });
 
-test('unlock rate limit and audit retention exclude passwords and stale rows', async (t) => {
-  const { post, db } = await fixture(t);
-  const bad = crypto.randomUUID();
-  for (let i = 0; i < 5; i++) assert.equal((await post('/ops/unlock', { password: bad })).status, 403);
-  assert.equal((await post('/ops/unlock', { password })).status, 429);
+test('trusted login reads the current admin password even with a warm settings cache', async (t) => {
+  const { db, post, openSession } = await fixture(t);
+  await openSession();
+  const replacement = crypto.randomUUID();
+  await db.prepare('UPDATE settings SET value=? WHERE key=?')
+    .bind(JSON.stringify({ ...sys, password: await hashPassword(replacement) }), 'site_options').run();
+  const login = (password) => post('/admin/api', { action: 'login', username: 'admin', password }, { Cookie: '' });
+  assert.equal((await login(password)).status, 401);
+  const fresh = await login(replacement);
+  assert.equal(fresh.status, 200);
+  const Cookie = fresh.headers.get('Set-Cookie').split(';')[0];
+  assert.equal((await post('/ops/session', {}, { Cookie })).status, 200);
+});
+
+test('ops cannot use cached login settings when D1 is unavailable', async (t) => {
+  const { post, openSession, env, db } = await fixture(t);
+  await openSession();
+  const offline = {
+    prepare(sql) {
+      if (sql.includes('FROM settings')) throw new Error('settings unavailable');
+      return db.prepare(sql);
+    },
+  };
+  env.DB = offline;
+  assert.equal((await post('/ops/session')).status, 503);
+  assert.equal((await post('/ops/state')).status, 503);
+  await assert.rejects(loadSiteSettings(offline, { requireFresh: true }), /settings unavailable/);
+});
+
+test('probe logins never inherit ops; independent admin login and current password are required', async (t) => {
+  const { post, db, env, openSession } = await fixture(t);
+  const configure = (settings) => db.prepare("UPDATE settings SET value=? WHERE key='site_options'")
+    .bind(JSON.stringify(settings)).run();
+  const fallback = { ...sys, password: '' };
+  const probe = { Cookie: 'cfsm_auth=' + encodeURIComponent(await generateToken(env, fallback, origin)) };
+  await configure(fallback);
+  const denied = await post('/ops/session', {}, probe);
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).error, 'admin_password_required');
+  await configure(sys);
+  assert.equal((await post('/ops/session', {}, probe)).status, 401);
+  for (const loginOrigin of [undefined, 'https://public.example.org']) {
+    const Cookie = 'cfsm_auth=' + encodeURIComponent(await generateToken(env, sys, loginOrigin));
+    assert.equal((await post('/ops/session', {}, { Cookie })).status, 401);
+  }
+  assert.equal((await post('/ops/session', {}, { Cookie: '', 'X-App-Password': 'app' })).status, 401);
+  await openSession();
+  await configure({ ...sys, password: await hashPassword(crypto.randomUUID()) });
+  assert.equal((await post('/ops/state')).status, 401);
+  assert.equal((await post('/ops/session')).status, 401);
+  for (const reused of [env.API_SECRET, 'shared-app-password']) {
+    const weak = { ...sys, password: await hashPassword(reused), app_password: 'shared-app-password' };
+    await configure(weak);
+    const Cookie = 'cfsm_auth=' + encodeURIComponent(await generateToken(env, weak, origin));
+    assert.equal((await post('/ops/session', {}, { Cookie })).status, 403);
+  }
+});
+
+test('expired ops sessions can be reopened and audit retention excludes credentials and stale rows', async (t) => {
+  const { post, db, openSession } = await fixture(t);
+  const { csrf } = await openSession();
+  await db.prepare('UPDATE ops_sessions SET expires=0').run();
+  assert.equal((await post('/ops/state')).status, 401);
+  assert.notEqual((await openSession()).csrf, csrf);
+  assert.equal((await post('/ops/state', {}, { 'X-Ops-CSRF': csrf })).status, 403);
   const { results } = await db.prepare('SELECT * FROM ops_audit').all();
-  assert.equal(results.length, 5);
-  assert.ok(!JSON.stringify(results).includes(bad));
+  assert.equal(results.length, 2);
+  for (const secret of [password, sys.password, csrf]) assert.ok(!JSON.stringify(results).includes(secret));
   await db
     .prepare('UPDATE ops_audit SET ts=? WHERE id=?')
     .bind(Date.now() - 31 * 86400000, results[0].id)
     .run();
   await cleanupOps(db);
-  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ops_audit').first()).n, 4);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM ops_audit').first()).n, 1);
 });
 
 test('configuration and ticket requests never accept a replacement target or disclose credentials', async (t) => {
-  const { env, db, post, unlock } = await fixture(t);
-  await unlock();
+  const { env, db, post, openSession } = await fixture(t);
+  await openSession();
   const seen = [];
   env.OPS_TERMINAL = {
     idFromName: (id) => id,
@@ -153,8 +217,8 @@ test('configuration and ticket requests never accept a replacement target or dis
 });
 
 test('batch deletion coalesces terminal notifications and removes grants without touching audit', async (t) => {
-  const { env, db, post, unlock, issue, pending } = await fixture(t);
-  await unlock();
+  const { env, db, post, openSession, issue, pending } = await fixture(t);
+  await openSession();
   await issue();
   const seen = [];
   env.OPS_TERMINAL = {
@@ -175,8 +239,8 @@ test('batch deletion coalesces terminal notifications and removes grants without
 });
 
 test('one invalid imported history range cannot suppress other hosts or count as missing data', async (t) => {
-  const { post, db, unlock } = await fixture(t);
-  await unlock();
+  const { post, db, openSession } = await fixture(t);
+  await openSession();
   await db
     .prepare('UPDATE servers SET timestamp=? WHERE id=?')
     .bind(Date.UTC(1998, 1, 1), b)
@@ -211,8 +275,8 @@ test('one invalid imported history range cannot suppress other hosts or count as
 });
 
 test('MCP scopes tools, metrics, counts and lifecycle to grants, never to names', async (t) => {
-  const { post, db, unlock, issue } = await fixture(t);
-  await unlock();
+  const { post, db, openSession, issue } = await fixture(t);
+  await openSession();
   const { token, id } = await issue();
   assert.ok(token && id);
   const rpc = (method, params = {}, headers = {}) =>
