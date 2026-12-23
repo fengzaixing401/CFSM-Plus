@@ -54,7 +54,12 @@
               </option>
             </select>
             <HelpTooltip v-if="isMultipleMode" :text="trans.apiEndpoint" />
-            <button v-if="opsEnabled" class="btn" :disabled="!opsPanel" @click="opsPanel?.open('clients')">运维 · MCP</button>
+            <button
+              class="btn"
+              :disabled="!opsEnabled || !opsPanel"
+              :title="opsEnabled ? '打开 MCP 授权设置' : '请使用已配置的可信 HTTPS 域名访问后台'"
+              @click="opsPanel?.open('clients')"
+            >MCP 设置</button>
             <button @click="logout" class="btn btn-red">🚪 {{ trans.logout }}</button>
           </div>
         </div>
@@ -91,6 +96,12 @@
             :class="{ active: activeTab === 'settings' }"
             @click="activeTab = 'settings'"
           >{{ trans.settings }}</button>
+          <button
+            class="tab-btn"
+            :disabled="!opsEnabled || !opsPanel"
+            :title="opsEnabled ? '打开 MCP 授权设置' : '请使用已配置的可信 HTTPS 域名访问后台'"
+            @click="opsPanel?.open('clients')"
+          >MCP 设置</button>
           <button
             class="tab-btn"
             :class="{ active: activeTab === 'database' }"
