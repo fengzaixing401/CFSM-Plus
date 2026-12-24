@@ -493,7 +493,9 @@ export default {
         debug('[Cron] 资源负载告警检测完成');
       }
     } else if (cron === '0 * * * *') {
-      if (env.OPS_ORIGIN) ctx.waitUntil(cleanupOps(env.DB).catch(() => console.warn('Ops cleanup unavailable')));
+      if (String(env.OPS_ENABLED ?? 'true') !== 'false') {
+        ctx.waitUntil(cleanupOps(env.DB).catch(() => console.warn('Ops cleanup unavailable')));
+      }
       if (day === 0 && hour === 0) {
         debug('[Cron] 开始执行每周数据清理任务（表轮换）');
         await weeklyCleanup(env.DB);

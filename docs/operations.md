@@ -7,15 +7,15 @@
 > **升级注意**：新版不再读取 `OPS_PASSWORD_HASH`。如果以前通过删除该密钥停用运维，但保留了 `OPS_ORIGIN`，请在升级前设置 `OPS_ENABLED=false`，否则升级后会启用运维入口。升级后请在可信域名退出并重新登录一次，旧登录不能直接用于运维。
 
 1. 按 [Workers Builds 设置](../README.md#在现有-worker-上连接-github) 连接已有的 `cfsm-plus`。核对其 `DB`、`ASSETS` 和运行时 Secret `API_SECRET`。`wrangler.toml` 使用入口 `src/worker.js`，保留 `MetricsBroadcaster`、`OpsTerminal` 和 `v1`、`v2` 两次 SQLite Durable Object 迁移。关联后推送 `main` 会触发 Cloudflare 构建和部署。
-2. 给同一 Worker 绑定一个可信 HTTPS 域名，例如 `https://ops.example.org`。只用内置前端且从未加载第三方脚本时，可以用原域名。已使用主题、自定义脚本或第三方 Service Worker 的站点请使用全新独立域名。不要在可信域名通过代理、分析服务或 HTML 重写注入脚本。启用 Turnstile 时也要允许这个域名。
-3. 在**目标 Worker** 设置 `OPS_ORIGIN`。可在 Cloudflare 控制台配置，`wrangler.toml` 的 `keep_vars` 保留服务端变量。不需要生成口令校验值。
+2. 目标 Worker 必须通过 HTTPS 访问。可以给它绑定一个固定的运维域名，例如 `https://ops.example.org`；如果 Cloudflare 之后更换 `workers.dev` 或自定义域名，也可以不设置固定域名，让运维入口跟随当前访问地址。
+3. 在**目标 Worker** 可选设置 `OPS_ORIGIN`。可在 Cloudflare 控制台配置，`wrangler.toml` 的 `keep_vars` 保留服务端变量。不需要生成口令校验值。
 
 | 名称 | 类型 | 值 |
 | --- | --- | --- |
-| `OPS_ORIGIN` | 变量 | 唯一 HTTPS 来源，例如 `https://ops.example.org`。不含路径、末尾 `/`、通配符或多个域名；非默认端口必须保留。 |
+| `OPS_ORIGIN` | 可选变量 | 固定的唯一 HTTPS 来源，例如 `https://ops.example.org`。不含路径、末尾 `/`、通配符或多个域名；非默认端口必须保留。留空时允许当前 Worker 的所有 HTTPS 入口，域名变更后无需修改代码或重新签发 MCP 令牌。 |
 | `OPS_ENABLED` | 可选变量 | 配置来源后默认启用。设置为 `false` 可停用运维和 MCP，同时保留可信页面隔离。 |
 
-未设置 `OPS_ORIGIN` 时不开放 `/ops/*` 和 `/mcp`。设定后，可信来源只提供内置页面，不注入主题、预览、自定义脚本或外站 API 地址。其他来源继续使用原有监控页面，不开放运维。GitHub Pages 静态版不能承载这些接口。
+未设置 `OPS_ORIGIN` 时，当前 Worker 的所有 HTTPS 入口都开放 `/ops/*` 和 `/mcp`，普通前端仍保留主题、预览、自定义脚本和 `API_BASE`，并在页面中显示运维入口标记。设置 `OPS_ORIGIN` 后，只有固定来源开放运维，且该来源只提供隔离的内置页面，不注入主题、预览、自定义脚本或外站 API 地址。GitHub Pages 静态版不能承载这些接口。
 
 在可信域名访问 `/admin`。如果仍用探针共享密钥登录，请先在后台设置**独立的管理员密码**，保存后退出并重新登录。后台密码不能与探针密钥或 App 口令相同。已设置独立密码的管理员也可用该域名的 Passkey 登录。不要把密码、SSH 私钥或 MCP 令牌放进仓库、日志、截图或聊天记录。
 
@@ -44,7 +44,7 @@
 
 ```text
 Transport: Streamable HTTP（无状态，POST）
-URL: https://ops.example.org/mcp
+URL: https://当前访问域名/mcp
 Authorization: Bearer <签发的令牌>
 ```
 
@@ -64,7 +64,7 @@ Authorization: Bearer <签发的令牌>
 
 **审计**显示最近 50 条事件。只记录主体、事件、主机 ID、结果、时间和事件 ID，不记录终端会话内容、请求原文或凭据。每小时分批清理 30 天前的审计。CFSM 普通导出不包含运维表；完整 D1 备份仍含敏感配置，应限制访问。
 
-停用时先撤销不再信任的客户端并退出后台，再设置 `OPS_ENABLED=false`，保留 `OPS_ORIGIN` 以维持页面隔离。重新启用前检查未过期授权；短暂停用不等于永久吊销。回退时保留已应用的 DO 迁移和 D1 数据，不要删除监控表或重置探针。
+停用时先撤销不再信任的客户端并退出后台，再设置 `OPS_ENABLED=false`。重新启用前检查未过期授权；短暂停用不等于永久吊销。回退时保留已应用的 DO 迁移和 D1 数据，不要删除监控表或重置探针。
 
 本地验证建议使用 Node.js 22.13+ 或 24，在项目目录运行：
 

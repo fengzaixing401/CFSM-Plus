@@ -17,7 +17,12 @@ const cookieKey = (req) =>
     ?.slice(cookieName.length + 1);
 
 export function opsOrigin(url, env) {
-  return url.protocol === 'https:' && url.origin === env.OPS_ORIGIN;
+  const configured = String(env.OPS_ORIGIN || '').trim();
+  return url.protocol === 'https:' && (!configured || url.origin === configured);
+}
+
+export function isDedicatedOpsOrigin(url, env) {
+  return Boolean(String(env.OPS_ORIGIN || '').trim()) && opsOrigin(url, env);
 }
 
 export function opsEnabled(url, env) {

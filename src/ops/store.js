@@ -61,7 +61,7 @@ export async function digest(value) {
 
 // Version the binding: sessions issued under the old unlock flow cannot carry over.
 export function sessionConfig(env) {
-  return digest(JSON.stringify(['admin-session-v1', env.OPS_ORIGIN, env.OPS_ENABLED ?? 'true']));
+  return digest(JSON.stringify(['admin-session-v2', env.OPS_ENABLED ?? 'true']));
 }
 
 export function reply(data, status = 200, headers = {}) {

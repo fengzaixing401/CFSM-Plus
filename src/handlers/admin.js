@@ -16,7 +16,7 @@ import { detectBillingCycle, detectCurrencySymbol, normalizeBillingCycle, normal
 import { THEME_PREVIEW_AUTH_TTL_SECONDS } from '../utils/config.js';
 import { handlePasskeyAction } from './passkey.js';
 import { invalidateHost, saveAndRevokeOps } from '../ops/binding.js';
-import { endOpsSession, opsOrigin } from '../ops/router.js';
+import { endOpsSession, isDedicatedOpsOrigin } from '../ops/router.js';
 
 const PING_NODE_FIELDS = ['custom_ct', 'custom_cu', 'custom_cm', 'custom_bd', 'node_1', 'node_2', 'node_3', 'node_4'];
 const THEME_PREVIEW_AUTH_COOKIE = 'cfsm_theme_preview_auth';
@@ -586,7 +586,7 @@ async function handleGetSettingsAction({ env, sys, loadFullSettings }) {
 }
 
 async function handleStartThemePreviewAction({ request, data, env }) {
-  if (opsOrigin(new URL(request.url), env)) return createErrorResponse(new AppError('themePreviewDisabled', 403));
+  if (isDedicatedOpsOrigin(new URL(request.url), env)) return createErrorResponse(new AppError('themePreviewDisabled', 403));
   const normalizedThemeUrl = normalizeThemeUrl(data.theme_url);
   if (!normalizedThemeUrl) {
     return createBadRequestResponse('invalidThemeUrl');
@@ -869,7 +869,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
       // A different Worker may have just changed credentials. Validate the login
       // against the same current account settings required by /ops/session.
       const login = ['login', 'passkey_login_options', 'passkey_login_verify'].includes(data.action);
-      sys = await loadSiteSettings(env.DB, { requireFresh: login && opsOrigin(new URL(request.url), env) });
+      sys = await loadSiteSettings(env.DB, { requireFresh: login && isDedicatedOpsOrigin(new URL(request.url), env) });
     }
 
     const publicActionHandler = PUBLIC_ADMIN_ACTION_HANDLERS[data.action];
@@ -1133,7 +1133,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
       }
       
       await deleteServer(env.DB, id);
-      if (env.OPS_ORIGIN) ctx?.waitUntil(invalidateHost(env,id));
+      if (env.OPS_TERMINAL) ctx?.waitUntil(invalidateHost(env,id));
       
       clearServersListCache();
       
@@ -1286,7 +1286,7 @@ export async function handleAdminAPI(request, env, sys, loadFullSettings = null,
       for (const id of ids) {
         await deleteServer(env.DB, id);
       }
-      if (env.OPS_ORIGIN) ctx?.waitUntil(invalidateHost(env, ids));
+      if (env.OPS_TERMINAL) ctx?.waitUntil(invalidateHost(env, ids));
       
       clearServersListCache();
       

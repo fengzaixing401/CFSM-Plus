@@ -37,12 +37,12 @@ async function fixture(t) {
   let cookie = admin,
     csrf = '';
   const pending = [];
-  const post = (path, data = {}, headers = {}) =>
+  const postAt = (base, path, data = {}, headers = {}) =>
     worker.fetch(
-      new Request(origin + path, {
+      new Request(base + path, {
         method: 'POST',
         headers: {
-          Origin: origin,
+          Origin: base,
           Cookie: cookie,
           'X-Ops-CSRF': csrf,
           'Content-Type': 'application/json',
@@ -54,6 +54,7 @@ async function fixture(t) {
       env,
       { waitUntil: (p) => pending.push(p) }
     );
+  const post = (path, data = {}, headers = {}) => postAt(origin, path, data, headers);
   async function openSession() {
     const res = await post('/ops/session');
     assert.equal(res.status, 200);
@@ -70,7 +71,7 @@ async function fixture(t) {
     assert.equal(res.status, 200);
     return res.json();
   };
-  return { env, db, post, openSession, issue, pending };
+  return { env, db, post, postAt, openSession, issue, pending };
 }
 
 test('ops requires a trusted origin, admin session and CSRF but no second password', async (t) => {
@@ -101,8 +102,31 @@ test('ops requires a trusted origin, admin session and CSRF but no second passwo
   assert.equal((await post('/admin/api', { action: 'logout' })).status, 200);
   assert.equal((await post('/ops/state')).status, 401);
   delete env.OPS_ORIGIN;
-  assert.equal((await post('/ops/session')).status, 404);
-  assert.equal((await post('/mcp')).status, 404);
+  assert.equal((await post('/ops/session')).status, 200);
+  assert.equal((await post('/mcp')).status, 401);
+});
+
+test('ops sessions and MCP remain usable through a changed HTTPS Worker origin when OPS_ORIGIN is unset', async (t) => {
+  const { env, postAt, openSession, issue } = await fixture(t);
+  await openSession();
+  const { token } = await issue();
+  const nextOrigin = 'https://new-worker.example.org';
+  delete env.OPS_ORIGIN;
+  const admin = 'cfsm_auth=' + encodeURIComponent(await generateToken(env, sys, nextOrigin));
+  const session = await postAt(nextOrigin, '/ops/session', {}, { Cookie: admin });
+  assert.equal(session.status, 200);
+  assert.equal(
+    (await postAt(nextOrigin, '/ops/session', {}, { Cookie: '' })).status,
+    401,
+    'a new origin still requires the administrator login'
+  );
+  const mcp = await postAt(nextOrigin, '/mcp', {
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/list',
+    params: {}
+  }, { Authorization: 'Bearer ' + token });
+  assert.equal(mcp.status, 200);
 });
 
 test('trusted login reads the current admin password even with a warm settings cache', async (t) => {

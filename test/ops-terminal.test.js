@@ -83,9 +83,9 @@ test('ticket is one-time, bound to active login and exact target version', async
   obj.tickets.get(expired.ticket).expires = 0;
   assert.equal((await obj.consume(sid, expired.ticket)).status, 403);
   const disabled = await (await issue()).json();
-  delete env.OPS_ORIGIN;
+  env.OPS_ENABLED = 'false';
   assert.equal((await obj.consume(sid, disabled.ticket)).status, 403);
-  env.OPS_ORIGIN = 'https://ops.example.org';
+  delete env.OPS_ENABLED;
   const revoked = await (await issue()).json();
   await db.prepare('DELETE FROM ops_sessions').run();
   assert.equal((await obj.consume(sid, revoked.ticket)).status, 403);

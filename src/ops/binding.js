@@ -31,7 +31,7 @@ async function closeSessions(env, sessions, server) {
 
 export async function saveAndRevokeOps(env, write) {
   const db = env.DB;
-  if (!env.OPS_ORIGIN || !(await db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_sessions'`).first()))
+  if (!(await db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_sessions'`).first()))
     return write.run();
   // An open SSH/SFTP connection no longer sends the admin cookie. Revoke all
   // browser sessions in the same transaction, leaving client grants untouched.
@@ -45,7 +45,7 @@ export async function saveAndRevokeOps(env, write) {
 }
 
 export async function invalidateHost(env, server) {
-  if (!env.OPS_ORIGIN || !env.OPS_TERMINAL) return;
+  if (!env.OPS_TERMINAL) return;
   try {
     const { results } = await activeSessions(env.DB).all();
     await closeSessions(env, results, server);

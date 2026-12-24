@@ -13,7 +13,7 @@ import {
   injectApiBase
 } from '../utils/csp.js';
 import { checkAuth } from '../middleware/auth.js';
-import { opsOrigin, opsEnabled } from '../ops/router.js';
+import { isDedicatedOpsOrigin, opsEnabled } from '../ops/router.js';
 
 const IMMUTABLE_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const PREVIEW_COOKIE = 'cfsm_theme_preview';
@@ -430,6 +430,9 @@ async function loadThemeIndex(themeUrl) {
 
 function buildHtmlResponse(html, settings, request, env = {}, previewThemeUrl = '') {
   const rendered = injectAppearanceSettings(html, settings, env);
+  const content = opsEnabled(new URL(request.url), env)
+    ? insertBeforeHeadClose(rendered.html, '<meta name="cfsm-ops" content="enabled">')
+    : rendered.html;
   const headers = new Headers({
     'Content-Type': 'text/html;charset=UTF-8',
     'X-Content-Type-Options': 'nosniff',
@@ -443,7 +446,7 @@ function buildHtmlResponse(html, settings, request, env = {}, previewThemeUrl = 
     headers.append('Set-Cookie', buildClearPreviewCookie(request));
   }
 
-  return new Response(rendered.html, { headers });
+  return new Response(content, { headers });
 }
 
 function buildThemeIndexErrorResponse() {
@@ -501,7 +504,7 @@ export async function serveFrontend(request, env, settings = null) {
 
   // Trust is bound to an exact origin, including when ops is being disabled.
   // Never run theme HTML, custom headers, backgrounds or scripts on that origin.
-  if (opsOrigin(url,env)) {
+  if (isDedicatedOpsOrigin(url, env)) {
     if (url.searchParams.has('theme_url')) return new Response(null,{status:403});
     if (path.startsWith('/assets/')) return new Response(null,{status:404});
     const html = (await loadFrontendFiles(env))['dashboard.html'];

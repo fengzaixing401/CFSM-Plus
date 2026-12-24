@@ -252,6 +252,21 @@ test('public origin still serves theme HTML and assets without injecting ops acc
   assert.equal(fetchTheme.mock.callCount(), 2);
 });
 
+test('unset OPS_ORIGIN preserves the normal frontend on each HTTPS Worker origin and exposes ops access', async () => {
+  const env = {
+    API_BASE: 'https://api.example.org',
+    ASSETS: { fetch: async () => new Response(file('index.html')) }
+  };
+  const res = await serveFrontend(new Request('https://new-worker.example.org/admin'), env, {
+    custom_head: '<meta name="custom" content="kept">'
+  });
+  const html = await res.text();
+  assert.match(html, /name="cfsm-ops"/);
+  assert.match(html, /name="custom"/);
+  assert.match(html, /api\.example\.org/);
+  assert.doesNotMatch(res.headers.get('Content-Security-Policy'), /trustedOps/);
+});
+
 test('CloudSSH dependency is pinned and redistributed with its attribution and license', () => {
   const pkg = JSON.parse(file('package.json'));
   assert.match(pkg.dependencies.cloudssh, /\/tar\.gz\/[a-f0-9]{40}$/);
