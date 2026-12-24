@@ -186,7 +186,7 @@ async function fetchHistoryData(env, request, id, hours, columns, sys = null) {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env, ctx, sshRuntime) {
     setDebug(env.DEBUG);
 
     const url = new URL(request.url);
@@ -201,7 +201,7 @@ export default {
     }
     
     if (path === '/mcp' || path.startsWith('/mcp/') || path === '/ops' || path.startsWith('/ops/')) {
-      return routeOps(request, env);
+      return routeOps(request, env, sshRuntime);
     }
 
     if (method === 'OPTIONS') {

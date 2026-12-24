@@ -31,20 +31,38 @@
           <p v-else>请先在 CFSM 添加服务器。</p>
         </div>
         <form v-if="tab === 'host' && selected" @submit.prevent="save">
-          <p>
-            仅支持可直连的公网 IPv4。请从服务器控制台等可信来源核对 SSH
-            主机指纹。保存将断开这台主机的终端和文件连接。
-          </p>
+          <p>仅支持直连公网 IPv4。保存会断开当前主机连接并收回该主机已授予的 MCP 文件和命令权限。</p>
+          <p v-if="!state.vaultReady" class="feedback">尚未设置 Worker Secret OPS_CREDENTIAL_KEY（随机 32 字节，64 位十六进制）。当前仅支持手动指纹，连接时临时输入凭据。</p>
           <div class="grid">
-            <label>SSH 地址<input required v-model.trim="form.host" placeholder="公网 IPv4" /></label>
-            <label>端口<input required type="number" min="1" max="65535" v-model.number="form.port" /></label>
+            <label>SSH 地址<input :disabled="busy || !!configured" required v-model.trim="form.host" placeholder="公网 IPv4" /></label>
+            <label>端口<input :disabled="busy || !!configured" required type="number" min="1" max="65535" v-model.number="form.port" /></label>
             <label
               >登录用户<input required maxlength="64" v-model.trim="form.username" autocomplete="off"
             /></label>
           </div>
-          <label>主机密钥指纹<input required v-model.trim="form.fingerprint" placeholder="SHA256:…" /></label>
+          <p v-if="configured">已固定指纹 <code>{{ configured.fingerprint }}</code><br />更换地址、端口或主机密钥前，请先核实身份并解除绑定。</p>
+          <template v-if="state.vaultReady">
+            <label>认证方式
+              <select v-model="form.method" :disabled="busy">
+                <option value="password">密码</option>
+                <option value="publickey">未加密私钥</option>
+              </select>
+            </label>
+            <label v-if="form.method === 'password'">SSH 密码
+              <input type="password" ref="secret" :disabled="busy" required maxlength="4096" autocomplete="new-password" />
+            </label>
+            <label v-else>SSH 私钥
+              <textarea ref="secret" :disabled="busy" required maxlength="49152" rows="5" spellcheck="false" autocomplete="off" />
+            </label>
+            <small>认证成功后由 Worker 加密保存，终端、文件和单独授权的 MCP 工具可复用。不会回显旧凭据。</small>
+            <label v-if="!configured" class="choice">
+              <input type="checkbox" v-model="form.trustFirstUse" required :disabled="busy" />
+              首次连接自动信任并记录指纹。我已核对目标地址，了解首次连接无法识别冒充的服务器。
+            </label>
+          </template>
+          <label v-else-if="!configured">主机密钥指纹<input required v-model.trim="form.fingerprint" placeholder="SHA256:…" /></label>
           <div class="row">
-            <button class="btn btn-green" :disabled="busy">保存配置</button>
+            <button v-if="state.vaultReady || !configured" class="btn btn-green" :disabled="busy">{{ state.vaultReady ? '验证连接并保存' : '保存配置' }}</button>
             <button v-if="configured" type="button" class="btn btn-red" :disabled="busy" @click="remove">
               解除绑定
             </button>
@@ -62,7 +80,8 @@
           <p v-else>此服务器尚未配置 SSH。 <button class="btn" @click="select('host')">前往配置</button></p>
         </section>
         <section v-if="tab === 'clients'">
-          <p>只读监控 · 不授予 SSH 权限</p>
+          <p>默认仅允许读取监控。已托管凭据的主机可以单独授权 SSH 操作。</p>
+          <small>文件写入可改变远端配置。命令执行拥有该 SSH 账号的权限，包括文件读写，不受文件选项限制。请使用最小权限账号。</small>
           <code>{{ endpoint }}</code>
           <form v-if="!issued" @submit.prevent="issue">
             <div class="grid">
@@ -74,17 +93,23 @@
             <fieldset>
               <legend>授权主机（{{ grants.length }} / 32）</legend>
               <p v-if="!servers.length">请先在 CFSM 添加服务器。</p>
-              <label v-for="s in servers" :key="s.id" class="choice">
-                <input
-                  v-model="grants"
-                  type="checkbox"
-                  :value="s.id"
-                  :disabled="grants.length >= 32 && !grants.includes(s.id)"
-                />
-                {{ s.name }} <small>{{ s.id }}</small>
-              </label>
+              <div v-for="s in servers" :key="s.id" class="grant">
+                <label class="choice">
+                  <input v-model="grants" type="checkbox" :value="s.id" @change="delete rights[s.id]"
+                    :disabled="busy || (grants.length >= 32 && !grants.includes(s.id))" />
+                  {{ s.name }} <small>{{ s.id }}</small>
+                </label>
+                <div class="row" v-if="grants.includes(s.id) && savedHost(s.id)">
+                  <small>监控读取</small>
+                  <label class="choice" v-for="(title, scope) in scopeLabels" :key="scope">
+                    <input type="checkbox" :checked="hasRight(s.id, scope)" :disabled="busy"
+                      @change="toggle(s.id, scope, $event.target.checked)" />{{ title }}
+                  </label>
+                </div>
+                <small v-else-if="grants.includes(s.id)">仅监控 · 请先在运维配置中验证并保存 SSH 凭据。</small>
+              </div>
             </fieldset>
-            <button class="btn btn-green" :disabled="busy || !grants.length">签发只读令牌</button>
+            <button class="btn btn-green" :disabled="busy || !grants.length">{{ permissions.length ? '签发运维令牌' : '签发只读令牌' }}</button>
           </form>
           <div v-else class="issued">
             <p>仅显示一次。请将配置保存到客户端私有配置中。</p>
@@ -102,7 +127,8 @@
               {{
                 item.revoked ? '已撤销' : item.expires <= Date.now() ? '已过期' : `到期 ${date(item.expires)}`
               }}
-              <small>{{ item.scope || '无授权主机' }}</small>
+              <small>监控：{{ item.scope || '无授权主机' }}</small>
+              <small v-for="p in item.permissions" :key="p.server">{{ p.server }}：{{ p.scopes.map(s => scopeLabels[s]).join('、') }}</small>
             </div>
             <button v-if="!item.revoked" class="btn btn-red" :disabled="busy" @click="revoke(item)">
               撤销
@@ -152,6 +178,21 @@ const empty = () => ({ hosts: [], tokens: [], events: [] })
 const state = ref(empty())
 const selected = computed(() => props.servers.find((s) => s.id === serverId.value))
 const configured = computed(() => state.value.hosts.find((h) => h.server === serverId.value))
+const secret = ref()
+const scopeLabels = { file_read: '文件读取', file_write: '文件写入', exec: '命令执行' }
+const rights = ref(Object.create(null))
+const savedHost = (id) => state.value.vaultReady && state.value.hosts.find(h => h.server === id && h.saved)
+const hasRight = (id, key) => !!rights.value[id]?.includes(key)
+function toggle(id, key, enabled) {
+  const list = new Set(rights.value[id] || [])
+  if (enabled) list.add(key)
+  else list.delete(key)
+  if (key === 'file_write' && enabled) list.add('file_read')
+  if (key === 'file_read' && !enabled) list.delete('file_write')
+  rights.value[id] = Array.from(list)
+}
+const permissions = computed(() => grants.value.filter(id => savedHost(id) && rights.value[id]?.length)
+  .map(server => ({ server, version: savedHost(server).version, scopes: rights.value[server] })))
 const endpoint = location.origin + '/mcp'
 const clientConfig = computed(() =>
   JSON.stringify(
@@ -182,6 +223,8 @@ function clear() {
   csrf.value = ''
   state.value = empty()
   grants.value = []
+  rights.value = Object.create(null)
+  if (secret.value) secret.value.value = ''
   form.value = {}
 }
 onUnmounted(clear)
@@ -196,7 +239,8 @@ function dismiss() {
 }
 function loadHost() {
   const { host = '', port = 22, username = '', fingerprint = '' } = configured.value || {}
-  form.value = { host, port, username, fingerprint }
+  if (secret.value) secret.value.value = ''
+  form.value = { host, port, username, fingerprint, method: configured.value?.method || 'password', trustFirstUse: false }
 }
 async function request(action, body = {}) {
   const epoch = generation
@@ -206,7 +250,7 @@ async function request(action, body = {}) {
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Ops-CSRF': csrf.value },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(action === 'configure' ? 22000 : 15000),
   })
   const data = await res.json()
   if (epoch !== generation) throw new Error('运维会话已失效。')
@@ -220,6 +264,16 @@ async function request(action, body = {}) {
     else message.value = '请在当前域名重新登录 CFSM 管理后台。'
     throw new Error(message.value)
   }
+  const errors = {
+    vault_unavailable: '请检查 Worker 的 OPS_CREDENTIAL_KEY。',
+    config_changed: '主机配置已更改，请重新打开面板。',
+    unbind_required: '请核实主机身份后先解除旧绑定。',
+    ssh_failed: 'SSH 连接或认证失败，未保存。请检查地址、用户和凭据。',
+    host_key_changed: '主机指纹已改变，已阻止认证。请通过可信渠道核对。',
+    host_key_invalid: '主机密钥校验失败，未保存。',
+    invalid_permissions: '主机凭据或授权范围已变化，请重新打开面板。',
+  }
+  if (!res.ok && Object.hasOwn(errors, data.error)) throw new Error(errors[data.error])
   if (!res.ok)
     throw new Error(
       {
@@ -251,6 +305,8 @@ function select(key) {
   if (!leaveConnection()) return
   active.value = false
   forgetToken()
+  rights.value = Object.create(null)
+  grants.value = []
   tab.value = key
   message.value = ''
   loadHost()
@@ -279,7 +335,14 @@ function open(key, server) {
 defineExpose({ open })
 const save = () =>
   run(async () => {
-    await request('configure', { server: serverId.value, ...form.value })
+    const { host, port, username, fingerprint, method, trustFirstUse } = form.value
+    const body = { server: serverId.value, host, port, username }
+    if (state.value.vaultReady) {
+      Object.assign(body, { method, trustFirstUse, version: configured.value?.version || '', credential: secret.value.value })
+      secret.value.value = ''
+    } else body.fingerprint = fingerprint
+    try { await request('configure', body) }
+    finally { delete body.credential }
     await refresh()
     message.value = '配置已保存。'
   })
@@ -292,16 +355,20 @@ const remove = () =>
   })
 const issue = () =>
   run(async () => {
+    const elevated = permissions.value
+    if (elevated.length && !confirm('确认授权以下主机？命令执行具有远端账号的完整权限。\n' +
+      elevated.map(p => p.server + '：' + p.scopes.map(s => scopeLabels[s]).join('、')).join('\n'))) return
     issued.value = (
-      await request('issue', { name: name.value, days: days.value, servers: grants.value })
+      await request('issue', { name: name.value, days: days.value, servers: grants.value, permissions: elevated })
     ).token
+    rights.value = Object.create(null)
     grants.value = []
     name.value = ''
     await refresh()
   })
 const revoke = (item) =>
   run(async () => {
-    if (confirm(`撤销 ${item.name} 的读取权限？`)) {
+    if (confirm(`撤销 ${item.name} 的所有权限？`)) {
       await request('revoke', { id: item.id })
       forgetToken()
       await refresh()
@@ -313,6 +380,9 @@ const copyConfig = async () => {
 </script>
 
 <style scoped>
+.grant + .grant { border-top: 1px solid var(--border-color); margin-top: 8px; padding-top: 8px; }
+.grant .row { padding-left: 24px; flex-wrap: wrap; }
+.ops code { overflow-wrap: anywhere; }
 .ops {
   margin: auto;
   box-sizing: border-box;

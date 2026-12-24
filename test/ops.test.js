@@ -15,7 +15,7 @@ const a = crypto.randomUUID(),
 const password = crypto.randomUUID();
 const sys = { jwt_secret: crypto.randomUUID(), password: await hashPassword(password) };
 
-async function fixture(t) {
+async function fixture(t, runtime) {
   const mf = new Miniflare({ modules: true, script: 'export default {}', d1Databases: ['DB'] });
   t.after(() => mf.dispose());
   const db = await mf.getD1Database('DB');
@@ -52,7 +52,7 @@ async function fixture(t) {
         body: JSON.stringify(data),
       }),
       env,
-      { waitUntil: (p) => pending.push(p) }
+      { waitUntil: (p) => pending.push(p) }, runtime
     );
   const post = (path, data = {}, headers = {}) => postAt(origin, path, data, headers);
   async function openSession() {
@@ -357,4 +357,135 @@ test('MCP scopes tools, metrics, counts and lifecycle to grants, never to names'
   const next = await issue();
   await db.prepare('UPDATE ops_tokens SET expires=0').run();
   assert.equal((await rpc('tools/list', {}, { Authorization: `Bearer ${next.token}` })).status, 401);
+});
+
+// Exercise the real HTTP router, MCP SDK, D1 constraints and encryption without
+// contacting any external machine. The SSH transport is injected by worker.js.
+test('managed SSH pins on success only, reuses encrypted logins and restricts each MCP tool by host/version', async (t) => {
+  const pin = 'SHA256:' + 'A'.repeat(43);
+  const login = crypto.randomUUID();
+  let changed = false, calls = 0, logins = 0;
+  const commands = [];
+  const api = {
+    connect: () => ({ close() {} }),
+    isBlockedCommand: () => ({ blocked: false }),
+    SSHSession: class {
+      constructor(client, socket, config, ...rest) {
+        this.client = client;
+        this.config = config;
+        this.learn = rest.at(-1).allowHostKeyMutation;
+      }
+      startHandshake() {
+        if (this.learn) this.client.send(JSON.stringify({ type: 'host_key_verified', firstSeen: true, fingerprint: pin }));
+        else if (changed || this.config.expectedFingerprint !== pin)
+          this.client.send(JSON.stringify({ type: 'error', event: 'host_key_changed' }));
+      }
+      waitUntilAuthenticated() {
+        logins++;
+        if (this.config.password !== login && this.config.privateKey !== login) throw new Error('wrong password');
+      }
+      executeCommand(command) {
+        calls++;
+        commands.push(command);
+        if (command.includes('nohup sh -c')) return { stdout: '1234', stderr: '', exitCode: 0 };
+        if (command.startsWith('if [ -f')) return { stdout: 'done:0', stderr: '', exitCode: 0 };
+        if (command.startsWith('tail -n')) return { stdout: 'job log\\n', stderr: '', exitCode: 0 };
+        return { stdout: 'test', stderr: '', exitCode: 0 };
+      }
+      close() {}
+    },
+    withMcpSftp: (session, fn) => fn({ lstat: () => [105], parseAttrsResponse: () => ({ permissions: 0o100600 }) }),
+    mcpList: () => ({ entries: [], truncated: false }),
+    mcpRead: () => ({ content: 'one', fileHash: 'a'.repeat(64), nextOffset: 3, eof: true, offset: 0 }),
+    mcpWrite: (_, path, value) => ({ writtenBytes: value.length, fileHash: 'b'.repeat(64) }),
+  };
+  const { env, db, post, openSession, issue } = await fixture(t, api);
+  await openSession();
+  const data = { server: a, host: '8.8.8.8', port: 22, username: 'demo', method: 'password',
+    credential: login, version: '', trustFirstUse: true };
+  const save = (extra = {}) => post('/ops/configure', { ...data, ...extra });
+  assert.equal((await save()).status, 503);
+  env.OPS_CREDENTIAL_KEY = '19'.repeat(32);
+  assert.equal((await save({ trustFirstUse: false })).status, 400);
+  assert.equal((await save({ credential: 'bad' })).status, 422);
+  assert.equal(await db.prepare('SELECT * FROM ops_hosts').first(), null);
+  assert.equal((await save()).status, 200);
+  assert.equal((await save()).status, 409);
+  const state = await (await post('/ops/state')).json();
+  const target = state.hosts[0];
+  assert.equal(target.fingerprint, pin);
+  assert.ok(target.saved);
+  assert.ok(!JSON.stringify(state).includes(login));
+  const row = await db.prepare('SELECT * FROM ops_credentials').first();
+  assert.ok(!row.sealed.includes(login) && !JSON.stringify(state).includes(row.sealed));
+  const { openLogin, loginReceiver } = await import('../src/ops/credentials.js');
+  const record = { ...target, ...row };
+  const auth = await openLogin(env, record);
+  assert.equal(auth.credential, login);
+  await assert.rejects(openLogin(env, { ...record, server: b }));
+  await assert.rejects(openLogin(env, { ...record, username: 'other' }));
+  for (const files of [false, true]) {
+    const bridge = { receive: (frame) => JSON.parse(frame) };
+    const receive = loginReceiver(bridge, auth, files);
+    const msg = receive(JSON.stringify({ type: 'auth', method: 'saved', ...(files ? {} : { rows: 24, cols: 80 }) }));
+    assert.equal(msg.credential, login);
+    assert.equal(msg.method, 'password');
+  }
+  const old = await issue();
+  const { version } = target;
+  const grant = (scopes) => post('/ops/issue', { name: 'operations', servers: [a, b], days: 1,
+    permissions: [{ server: a, version, scopes }] });
+  assert.equal((await grant(['admin'])).status, 400);
+  assert.equal((await grant(['file_write'])).status, 400);
+  const client = await (await grant(['file_read', 'file_write', 'exec'])).json();
+  async function rpc(token, name, args) {
+    const res = await post('/mcp', { jsonrpc: '2.0', id: 7, method: name ? 'tools/call' : 'tools/list',
+      params: name ? { name, arguments: args } : {} }, { Cookie: '', Authorization: 'Bearer ' + token });
+    assert.equal(res.status, 200);
+    return (await res.json()).result;
+  }
+  const names = async (token) => (await rpc(token)).tools.map(x => x.name);
+  assert.equal((await names(old.token)).length, 3);
+  const clientTools = await names(client.token);
+  assert.ok(clientTools.includes('exec'));
+  assert.ok(clientTools.includes('find') && clientTools.includes('grep'));
+  assert.ok(clientTools.includes('job_start') && clientTools.includes('memory_recall'));
+  const call = (name, args) => rpc(client.token, name, { host: a, ...args });
+  assert.ok((await call('exec', { host: b, command: 'pwd' })).isError);
+  assert.equal(calls, 0);
+  assert.equal((await call('exec', { command: 'pwd' })).structuredContent.stdout, 'test');
+  assert.equal(calls, 1);
+  const job = (await call('job_start', { command: 'sleep 1' })).structuredContent;
+  assert.match(job.job_id, /^[a-f0-9]{32}$/);
+  assert.equal((await call('job_status', { job_id: job.job_id })).structuredContent.status, 'done');
+  assert.equal((await call('job_logs', { job_id: job.job_id })).structuredContent.content, 'job log\\n');
+  assert.equal((await call('job_kill', { job_id: job.job_id })).structuredContent.requested, true);
+  assert.ok(commands.some((command) => command.includes('nohup sh -c')));
+  const memCall = (name, args) => rpc(client.token, name, args);
+  const note = (await memCall('memory_remember', { content: 'worker deployment uses automatic SSH fingerprint pinning' })).structuredContent;
+  assert.match(note.id, /^[a-f0-9-]{36}$/);
+  assert.equal((await memCall('memory_recall', { query: 'fingerprint' })).structuredContent.results.length, 1);
+  assert.equal((await memCall('memory_update', { id: note.id, content: 'updated deployment note' })).structuredContent.id, note.id);
+  assert.equal((await memCall('memory_list', {})).structuredContent.memories[0].content, 'updated deployment note');
+  assert.ok((await memCall('memory_stats', {})).structuredContent.total >= 1);
+  assert.equal((await memCall('memory_forget', { id: note.id })).structuredContent.deleted, true);
+  assert.deepEqual((await call('file_list', {})).structuredContent.entries, []);
+  assert.deepEqual((await call('find', { pattern: '*.conf' })).structuredContent.results, []);
+  assert.deepEqual((await call('grep', { pattern: 'needle' })).structuredContent.results, []);
+  assert.equal((await call('file_read', { path: 'notes' })).structuredContent.content, 'one');
+  assert.equal((await call('file_write', { path: 'notes', content: 'sample' })).structuredContent.written_bytes, 6);
+  assert.equal((await call('file_edit', { path: 'notes', expected_sha256: 'a'.repeat(64),
+    edits: [{ old_text: 'one', new_text: 'four' }] })).structuredContent.written_bytes, 4);
+  const count = logins;
+  assert.ok((await call('file_read', { path: '../notes' })).isError);
+  assert.equal(logins, count);
+  changed = true;
+  assert.equal((await save({ version })).status, 422);
+  assert.equal((await db.prepare('SELECT version FROM ops_hosts').first()).version, version);
+  changed = false;
+  assert.equal((await save({ version, method: 'publickey' })).status, 200);
+  assert.equal((await names(client.token)).length, 3);
+  assert.equal((await post('/ops/remove', { server: a })).status, 200);
+  assert.equal(await db.prepare('SELECT * FROM ops_credentials').first(), null);
+  assert.ok(!(await (await post('/ops/state')).text()).includes(login));
 });

@@ -1,4 +1,5 @@
 import { audit, deny, randomKey, reply, sessionConfig } from '../ops/store.js';
+import { loginReceiver, openLogin } from '../ops/credentials.js';
 import { terminalBridge, validTarget } from '../ops/terminal.js';
 
 // One object per authenticated ops session. Neither sockets nor credentials are
@@ -79,6 +80,16 @@ export class OpsTerminal {
     const host = await this.consume(sid, req.headers.get('X-Ticket'), purpose);
     if (host instanceof Response) return host;
     if (this.active.size >= 3) return deny(429, 'terminal_limit');
+    let auth;
+    try {
+      const row = await this.db.prepare('SELECT version,method,sealed FROM ops_credentials WHERE server=?')
+        .bind(host.server).first();
+      if (row && row.version !== host.version) return deny();
+      if (row) auth = await openLogin(this.env, { ...host, ...row });
+    } catch {
+      return deny(503, 'vault_unavailable');
+    }
+    if (this.active.size >= 3) return deny(429, 'terminal_limit');
     const [client, ws] = Object.values(new WebSocketPair());
     ws.accept();
     const entry = { server: host.server };
@@ -109,8 +120,10 @@ export class OpsTerminal {
         bridge.close('revoked');
       }
     }, 20000);
+    const receive = loginReceiver(bridge, auth, files);
+    auth = null;
     ws.addEventListener('message', (event) => {
-      this.ctx.waitUntil(bridge.receive(event.data));
+      this.ctx.waitUntil(receive(event.data));
     });
     ws.addEventListener('close', () => bridge.close());
     ws.addEventListener('error', () => bridge.close('transport_error'));

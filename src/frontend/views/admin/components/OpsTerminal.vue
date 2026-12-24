@@ -7,6 +7,8 @@
     </div>
     <small>{{ target.fingerprint }}</small>
     <form v-if="!active" autocomplete="off" @submit.prevent="connect">
+      <small v-if="target.saved">使用已保存的{{ target.method === 'publickey' ? '私钥' : '密码' }}连接，无需再次输入。</small>
+      <template v-else>
       <label
         >身份验证
         <select v-model="method">
@@ -23,6 +25,7 @@
         <textarea ref="secret" rows="5" required maxlength="49152" spellcheck="false" autocomplete="off" />
       </label>
       <small>凭据仅用于本次连接，不会保存。15 分钟无输入将自动断开。</small>
+      </template>
       <button class="btn btn-green">连接终端</button>
     </form>
     <div v-show="active" class="screen"><div ref="screen" class="viewport" /></div>
@@ -78,9 +81,9 @@ onBeforeUnmount(() => disconnect())
 
 async function connect() {
   if (current) return
-  const attempt = { credential: secret.value.value }
+  const attempt = { credential: props.target.saved ? undefined : secret.value.value }
   current = attempt
-  secret.value.value = ''
+  if (secret.value) secret.value.value = ''
   active.value = true
   emit('active', true)
   status.value = '正在连接…'
@@ -127,7 +130,7 @@ async function connect() {
       ws.send(
         JSON.stringify({
           type: 'auth',
-          method: method.value,
+          method: props.target.saved ? 'saved' : method.value,
           credential: attempt.credential,
           cols: term.cols,
           rows: term.rows,

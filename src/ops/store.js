@@ -15,6 +15,22 @@ const tables = [
     server TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
     host TEXT NOT NULL, port INTEGER NOT NULL, username TEXT NOT NULL,
     fingerprint TEXT NOT NULL, version TEXT NOT NULL)`,
+  // Keep the original hosts, grants and token layouts intact on upgrade.
+  `CREATE TABLE IF NOT EXISTS ops_credentials (
+    server TEXT PRIMARY KEY REFERENCES ops_hosts(server) ON DELETE CASCADE,
+    version TEXT NOT NULL, method TEXT NOT NULL, sealed TEXT NOT NULL, UNIQUE(server,version))`,
+  `CREATE TABLE IF NOT EXISTS ops_ssh_grants (
+    token TEXT NOT NULL, server TEXT NOT NULL, version TEXT NOT NULL, scopes TEXT NOT NULL,
+    PRIMARY KEY(token,server),
+    FOREIGN KEY(token,server) REFERENCES ops_grants(token,server) ON DELETE CASCADE,
+    FOREIGN KEY(server,version) REFERENCES ops_credentials(server,version) ON DELETE CASCADE)`,
+  `CREATE TABLE IF NOT EXISTS ops_jobs (
+    id TEXT PRIMARY KEY, token TEXT NOT NULL, server TEXT NOT NULL, version TEXT NOT NULL,
+    pid TEXT NOT NULL, log_path TEXT NOT NULL, status_path TEXT NOT NULL,
+    created INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ops_memory (
+    id TEXT PRIMARY KEY, token TEXT NOT NULL, host TEXT, content TEXT NOT NULL,
+    importance REAL NOT NULL DEFAULT 0.5, veracity TEXT NOT NULL DEFAULT 'unknown', ts INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS ops_audit (
     id TEXT PRIMARY KEY, ts INTEGER NOT NULL, actor TEXT, event TEXT, server TEXT, outcome TEXT)`,
   `CREATE INDEX IF NOT EXISTS ops_audit_time ON ops_audit(ts)`,
@@ -40,6 +56,7 @@ export async function cleanupOps(db) {
   const now = Date.now();
   await db.batch([
     db.prepare('DELETE FROM ops_sessions WHERE expires <= ?').bind(now),
+    db.prepare('DELETE FROM ops_jobs WHERE expires <= ?').bind(now),
     db
       .prepare(
         'DELETE FROM ops_audit WHERE id IN (SELECT id FROM ops_audit WHERE ts < ? ORDER BY ts LIMIT 2000)'
@@ -61,7 +78,7 @@ export async function digest(value) {
 
 // Version the binding: sessions issued under the old unlock flow cannot carry over.
 export function sessionConfig(env) {
-  return digest(JSON.stringify(['admin-session-v2', env.OPS_ENABLED ?? 'true']));
+  return digest(JSON.stringify(['admin-session-v3', env.OPS_ENABLED ?? 'true']));
 }
 
 export function reply(data, status = 200, headers = {}) {

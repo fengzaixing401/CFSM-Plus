@@ -4,7 +4,7 @@ const MAX_PENDING = 1024 * 1024;
 
 // A1 deliberately accepts literal public IPv4 only. Never resolve a browser-
 // supplied hostname or infer an SSH target from the address of a reporting agent.
-export function validTarget({ host, port, username, fingerprint }) {
+export function validAddress({ host, port, username }) {
   return (
     typeof host === 'string' &&
     ipaddr.IPv4.isValidFourPartDecimal(host) &&
@@ -15,7 +15,14 @@ export function validTarget({ host, port, username, fingerprint }) {
     port <= 65535 &&
     port !== 25 &&
     typeof username === 'string' &&
-    /^[a-zA-Z0-9_.@-]{1,64}$/.test(username) &&
+    /^[a-zA-Z0-9_.@-]{1,64}$/.test(username)
+  );
+}
+
+export function validTarget(target) {
+  const { fingerprint } = target;
+  return (
+    validAddress(target) &&
     typeof fingerprint === 'string' &&
     /^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)
   );
@@ -26,6 +33,18 @@ const size = (n) => Number.isInteger(n) && n > 0 && n <= 1000;
 // The caller chooses the channel type. Never spread browser-controlled properties
 // into the connection config or the upstream session options.
 export function pinnedSession(SSHSession, client, socket, target, auth, shell) {
+  if (!validTarget(target)) throw new Error('invalid_target');
+  return createSession(SSHSession, client, socket, target, auth, shell, false);
+}
+
+// Only enrollment can request first-use learning, and never for a known pin.
+export function enrollmentSession(SSHSession, client, socket, target, auth) {
+  if (target.fingerprint) return pinnedSession(SSHSession, client, socket, target, auth);
+  if (!validAddress(target)) throw new Error('invalid_target');
+  return createSession(SSHSession, client, socket, target, auth, null, true);
+}
+
+function createSession(SSHSession, client, socket, target, auth, shell, learn) {
   return new SSHSession(
     client,
     socket,
@@ -47,7 +66,7 @@ export function pinnedSession(SSHSession, client, socket, target, auth, shell) {
     undefined,
     {
       openShellOnAuth: Boolean(shell),
-      allowHostKeyMutation: false,
+      allowHostKeyMutation: learn,
       allowKeyboardInteractive: false,
       idleTimeoutMs: 0,
     }
@@ -113,7 +132,7 @@ export function terminalBridge(ws, target, connect, SSHSession, onClose = () => 
       } else if (type !== 'error') return;
       // Never relay remote banners, server error strings or upstream diagnostics.
       ws.send(JSON.stringify({ type, event, id }));
-      if (type === 'error') close('ssh_failed');
+      if (type === 'error') close(['host_key_changed', 'host_key_invalid'].includes(event) ? event : 'ssh_failed');
     },
   };
 

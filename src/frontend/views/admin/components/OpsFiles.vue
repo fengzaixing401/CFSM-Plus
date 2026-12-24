@@ -7,6 +7,8 @@
     </div>
     <small>{{ target.fingerprint }}</small>
     <form v-if="!active" autocomplete="off" @submit.prevent="connect">
+      <small v-if="target.saved">使用已保存的{{ target.method === 'publickey' ? '私钥' : '密码' }}连接，无需再次输入。</small>
+      <template v-else>
       <label>身份验证
         <select v-model="method">
           <option value="password">密码</option>
@@ -20,6 +22,7 @@
         <textarea ref="secret" rows="5" required maxlength="49152" spellcheck="false" autocomplete="off" />
       </label>
       <small>凭据仅用于本次文件连接，不会保存。无需启动终端。</small>
+      </template>
       <button class="btn btn-green">连接 SFTP</button>
     </form>
     <p v-if="status" role="status" :class="{ warning }">{{ status }}</p>
@@ -130,9 +133,9 @@ onBeforeUnmount(() => disconnect())
 
 async function connect() {
   if (current) return
-  const c = { credential: secret.value.value, method: method.value }
+  const c = { credential: props.target.saved ? undefined : secret.value.value, method: props.target.saved ? 'saved' : method.value }
   current = c
-  secret.value.value = ''
+  if (secret.value) secret.value.value = ''
   active.value = true
   emit('active', true)
   notify('正在连接…')

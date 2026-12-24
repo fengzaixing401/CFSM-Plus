@@ -3,6 +3,8 @@ import { verifyPasswordHash } from '../utils/common.js';
 import { isValidJwtSecret, loadSiteSettings } from '../utils/settings.js';
 import { audit, deny, digest, initOps, randomKey, readJson, record, reply, sessionConfig } from './store.js';
 import { handleMcp } from './mcp.js';
+import { vaultReady } from './credentials.js';
+import { checkPermissions, enrollHost } from './sshAccess.js';
 import { validTarget } from './terminal.js';
 import { invalidateHost, terminalRequest } from './binding.js';
 
@@ -68,7 +70,8 @@ export async function endOpsSession(req, env) {
   return sessionCookie('');
 }
 
-async function issue(db, { name, servers, days }) {
+async function issue(env, { name, servers, days, permissions = [] }) {
+  const db = env.DB;
   if (
     typeof name !== 'string' ||
     !name.trim() ||
@@ -88,6 +91,7 @@ async function issue(db, { name, servers, days }) {
     .bind(...servers)
     .first();
   if (count.n !== servers.length) return deny(400, 'invalid_grant');
+  if (!(await checkPermissions(env, servers, permissions))) return deny(400, 'invalid_permissions');
   const token = 'cfsm_' + randomKey(),
     id = crypto.randomUUID();
   await db.batch([
@@ -95,31 +99,38 @@ async function issue(db, { name, servers, days }) {
       .prepare('INSERT INTO ops_tokens VALUES (?,?,?,?,NULL)')
       .bind(id, name.trim(), await digest(token), Date.now() + days * 86400000),
     ...servers.map((server) => db.prepare('INSERT INTO ops_grants VALUES (?,?)').bind(id, server)),
+    ...permissions.map((p) => db.prepare('INSERT INTO ops_ssh_grants(token,server,version,scopes) VALUES (?,?,?,?)')
+      .bind(id, p.server, p.version, JSON.stringify(p.scopes))),
     record(db, 'admin', 'issue:' + id),
   ]);
   return reply({ id, token });
 }
 
-async function manage(env, path, data, session) {
+async function manage(env, path, data, session, runtime, signal) {
   const db = env.DB;
   if (path === '/ops/state') {
-    const [hosts, tokens, events] = await db.batch([
-      db.prepare('SELECT server,host,port,username,fingerprint,version FROM ops_hosts'),
+    const [hosts, tokens, events, permissions] = await db.batch([
+      db.prepare('SELECT h.server,h.host,h.port,h.username,h.fingerprint,h.version,c.method, ' +
+        'c.server IS NOT NULL AS saved FROM ops_hosts h LEFT JOIN ops_credentials c USING(server,version)'),
       db.prepare(`SELECT t.id,t.name,t.expires,t.revoked,group_concat(g.server) AS scope FROM ops_tokens t
         LEFT JOIN ops_grants g ON t.id=g.token GROUP BY t.id ORDER BY t.rowid DESC`),
       db.prepare('SELECT * FROM ops_audit ORDER BY ts DESC LIMIT 50'),
+      db.prepare('SELECT token,server,scopes FROM ops_ssh_grants'),
     ]);
     return reply({
       hosts: hosts.results,
-      tokens: tokens.results,
+      vaultReady: vaultReady(env),
+      tokens: tokens.results.map((t) => ({ ...t, permissions: permissions.results
+        .filter((p) => p.token === t.id).map((p) => ({ server: p.server, scopes: JSON.parse(p.scopes) })) })),
       events: events.results,
       expires: session.expires,
     });
   }
-  if (path === '/ops/issue') return issue(db, data);
+  if (path === '/ops/issue') return issue(env, data);
   if (['/ops/configure', '/ops/remove', '/ops/ticket', '/ops/files-ticket'].includes(path)) {
     const { server, host, port, username, fingerprint } = data;
-    const fields =
+    const managed = path === '/ops/configure' && Object.hasOwn(data, 'method');
+    const fields = managed ? ['server', 'host', 'port', 'username', 'method', 'credential', 'version', 'trustFirstUse'] :
       path === '/ops/configure' ? ['server', 'host', 'port', 'username', 'fingerprint'] : ['server'];
     if (
       typeof server !== 'string' ||
@@ -132,14 +143,22 @@ async function manage(env, path, data, session) {
     if (path === '/ops/files-ticket') return terminalRequest(env, session.sid, 'files-ticket', server);
     if (!(await db.prepare('SELECT 1 FROM servers WHERE id=?').bind(server).first()))
       return deny(404, 'not_found');
+    if (managed) {
+      const result = await enrollHost(env, runtime, session, data, signal);
+      if (result.ok) await invalidateHost(env, server);
+      return result;
+    }
     if (path === '/ops/configure') {
       if (!validTarget(data)) return deny(400, 'invalid_target');
-      await db.batch([
-        db
-          .prepare('INSERT OR REPLACE INTO ops_hosts VALUES (?,?,?,?,?,?)')
-          .bind(server, host, port, username, fingerprint, crypto.randomUUID()),
-        record(db, 'admin', 'configure', server),
+      // Legacy, manual pins cannot overwrite a saved identity or replace its credentials.
+      const version = crypto.randomUUID();
+      const [saved] = await db.batch([
+        db.prepare('INSERT OR IGNORE INTO ops_hosts VALUES (?,?,?,?,?,?)')
+          .bind(server, host, port, username, fingerprint, version),
+        db.prepare("INSERT INTO ops_audit SELECT ?,?,'admin','configure',server,'ok' FROM ops_hosts WHERE server=? AND version=?")
+          .bind(crypto.randomUUID(), Date.now(), server, version),
       ]);
+      if (!saved.meta.changes) return deny(409, 'unbind_required');
     } else {
       await db.batch([
         db.prepare('DELETE FROM ops_hosts WHERE server=?').bind(server),
@@ -161,14 +180,14 @@ async function manage(env, path, data, session) {
   return deny(404, 'not_found');
 }
 
-export async function routeOps(req, env) {
+export async function routeOps(req, env, runtime) {
   const url = new URL(req.url),
     path = url.pathname;
   if (!opsEnabled(url, env)) return deny(404, 'not_found');
   const origin = req.headers.get('Origin');
   if (url.search || (origin !== url.origin && !(path === '/mcp' && origin === null))) return deny();
   try {
-    if (path === '/mcp') return await handleMcp(req, env.DB);
+    if (path === '/mcp') return await handleMcp(req, env, runtime);
     const upgrade =
       path === '/ops/ws' && req.method === 'GET' && req.headers.get('Upgrade')?.toLowerCase() === 'websocket';
     if (!upgrade && req.method !== 'POST') return deny(405, 'method');
@@ -200,7 +219,7 @@ export async function routeOps(req, env) {
       return await terminalRequest(env, session.sid, 'ws', null, match[2], match[1]);
     }
     if ((await digest(req.headers.get('X-Ops-CSRF') || '')) !== session.csrf) return deny();
-    return await manage(env, path, data, session);
+    return await manage(env, path, data, session, runtime, req.signal);
   } catch {
     return deny(503, 'ops_unavailable');
   }
