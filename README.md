@@ -2,7 +2,7 @@
 
 # CFSM Plus · CF-Server-Monitor
 
-基于 Cloudflare Workers、D1 和 Durable Objects 的轻量级多服务器监控面板。
+CFSM Plus 是基于上游 [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor) 进行二次开发的轻量级多服务器监控面板，运行于 Cloudflare Workers、D1 和 Durable Objects。
 
 **本分支新增可选的 [WebSSH、SFTP 和 OneSSH 风格 MCP 运维](docs/operations.md)**。HTTPS 下运维入口默认启用；`OPS_ORIGIN` 是可选的来源限制，留空时可从当前 Worker 绑定的任意 HTTPS 域名访问，设置后则限制为指定来源。登录 CFSM 管理后台即可打开「运维 · MCP」，无需额外运维口令。配置 `OPS_CREDENTIAL_KEY` 后，SSH 凭据可由 Worker 加密托管并复用；MCP 授权可按主机和权限设置期限或永久，并复制/下载通用 JSON 或 Codex TOML 客户端配置。不需要额外网关，也不改探针。
 
@@ -14,9 +14,9 @@
   <a href="README-en.md">English</a>
 </p>
 
-[![Workers](https://img.shields.io/badge/Workers-2.8.8%20Beta3-f38020?style=flat-square&logo=cloudflare&logoColor=white)](version.json)
-[![GitHub Stars](https://img.shields.io/github/stars/huilang-me/CF-Server-Monitor?style=flat-square&logo=github)](https://github.com/huilang-me/CF-Server-Monitor/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/huilang-me/CF-Server-Monitor?style=flat-square&logo=github)](https://github.com/huilang-me/CF-Server-Monitor/forks)
+[![Workers](https://img.shields.io/badge/Workers-2.9.0-f38020?style=flat-square&logo=cloudflare&logoColor=white)](version.json)
+[![GitHub Stars](https://img.shields.io/github/stars/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/forks)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](#许可证)
 
 [在线演示](https://demo.huilang.me/) · [API 文档](API.md) · [Go 探针文档](https://github.com/huilang-me/cfsm-agent) · [主题开发](theme-develop.md) · [主题开发 AI 提示词](theme-ai-prompt.md)
@@ -25,7 +25,7 @@
 
 ## 项目简介
 
-CF-Server-Monitor 是一个部署在 Cloudflare Workers 上的服务器监控系统。服务器端安装 Agent 后会单向上报指标到 Worker，数据写入 D1，并通过 Durable Objects + WebSocket 推送到前端，实现免费托管、低维护的实时监控。
+本项目从上游 CF-Server-Monitor fork 并在其基础上持续二次开发，保留原有监控探针与 Cloudflare 架构，并扩展可选的 WebSSH、SFTP 和 MCP 运维能力。服务器端安装 Agent 后会单向上报指标到 Worker，数据写入 D1，并通过 Durable Objects + WebSocket 推送到前端，实现低维护的实时监控。
 
 支持主流 Linux 发行版、Alpine Linux、OpenWrt、macOS、群晖 DSM、飞牛 fnOS、Windows 等系统，并提供 Docker 镜像部署方式。
 
@@ -107,7 +107,7 @@ flowchart LR
 近期变化：
 
 - `2.8.8`：登录下发 `cfsm_ua` Cookie 供 Cloudflare 安全规则放行；新增 APP Password，用于第三方 App / iOS 小组件获得更多权限并绕过 Turnstile；新增 Passkey 登录；新增实例名参数，支持在同一台机器安装多个独立实例（agent >= 1.1.4）；复制命令新增探测源 IP（`-ping_source`）输入框。
-- CFSM Plus 分支：新增可选 WebSSH、SFTP 和 OneSSH 风格 MCP 运维；Worker 可加密托管并复用 SSH 凭据，MCP 授权支持按主机配置权限、设为永久，并导出通用 JSON / Codex TOML 配置。详情见 [运维与 MCP 文档](docs/operations.md)。
+- `2.9.0`（CFSM Plus）：基于上游 CF-Server-Monitor `2.8.8 Beta3` 二次开发；新增可选 WebSSH、SFTP 和 OneSSH 风格 MCP 运维，支持加密托管 SSH 凭据、按主机授权、永久授权及通用 JSON / Codex TOML 配置导出。详情见 [运维与 MCP 文档](docs/operations.md)。
 - `2.8.7`：优化定时任务逻辑，降低CPU负载，避免超出免费额度限制；`/update` 增加 512KB 请求体上限，超限直接返回 413；服务器被删除后，其 Agent 的 WSS 连接会在 2 分钟内自动断开；WSS 上报增加帧大小校验，D1 抖动时不再中断已认证会话；批量样本只保留最新 300 条。新增服务端自动发现机制自动绑定服务器ID。新增自定义UA；导入导出包含设置选项；资源负载告警新增 TCP/UDP 连接数监控。上报未探到公网 IP 时用请求头来源地址补位。
 - `2.8.6`：WSS前端订阅采用250毫秒批量上报，新增SMTP通知渠道，新增月度流量阈值告警，移除旧版数据库兼容性，新增Docker安装方式。
 - `2.8.5`：支持自定义 Ping 节点名称；增加ICMP模式；优化WSS响应逻辑；API接口优化；原皮前端优化；新增4个ping节点。
@@ -829,6 +829,9 @@ echo <CF_CDN_IP> <你的探针域名> | sudo tee -a /etc/hosts
 
 ## 致谢
 
+- [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor)：本项目的上游基础项目，按其 MIT 许可证进行二次开发。
+- [CloudSSH](https://github.com/newbietan/CloudSSH)：使用其 SSH 会话模块（固定提交见 [运维文档](docs/operations.md)），并保留 Apache-2.0 许可证与 NOTICE。
+- [OneSSH](https://github.com/Lynricsy/OneSSH)：MCP 运维工具语义与能力设计参考；本项目未复制其 Go 源码，也不宣称完整兼容。
 - [CF-Server-Monitor-Pro](https://github.com/a63414262/CF-Server-Monitor-Pro)
 - [Cloudflare Workers](https://workers.cloudflare.com/)
 - [Vue 3](https://vuejs.org/)

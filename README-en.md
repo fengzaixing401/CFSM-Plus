@@ -2,7 +2,7 @@
 
 # CFSM Plus · CF-Server-Monitor
 
-A lightweight multi-server monitoring dashboard built on Cloudflare Workers, D1, and Durable Objects.
+CFSM Plus is a lightweight multi-server monitoring dashboard based on and developed from the upstream [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor), built on Cloudflare Workers, D1, and Durable Objects.
 
 This fork adds optional [WebSSH, SFTP, and OneSSH-style MCP operations](docs/operations.md). Operations are enabled by default over HTTPS; `OPS_ORIGIN` is an optional origin restriction. Leave it unset to allow any HTTPS hostname bound to the current Worker, or set it to restrict access to one trusted origin. Sign in to the CFSM admin panel to open Operations · MCP; no separate operations password is needed. With `OPS_CREDENTIAL_KEY` configured, the Worker can encrypt and reuse SSH credentials. MCP grants support per-host permissions, expiring or permanent tokens, and downloadable generic JSON / Codex TOML client configuration. No extra gateway or Agent changes are required.
 
@@ -12,9 +12,9 @@ This fork adds optional [WebSSH, SFTP, and OneSSH-style MCP operations](docs/ope
   <a href="README-en.md">English</a>
 </p>
 
-[![Workers](https://img.shields.io/badge/Workers-2.8.8%20Beta3-f38020?style=flat-square&logo=cloudflare&logoColor=white)](version.json)
-[![GitHub Stars](https://img.shields.io/github/stars/huilang-me/CF-Server-Monitor?style=flat-square&logo=github)](https://github.com/huilang-me/CF-Server-Monitor/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/huilang-me/CF-Server-Monitor?style=flat-square&logo=github)](https://github.com/huilang-me/CF-Server-Monitor/forks)
+[![Workers](https://img.shields.io/badge/Workers-2.9.0-f38020?style=flat-square&logo=cloudflare&logoColor=white)](version.json)
+[![GitHub Stars](https://img.shields.io/github/stars/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/forks)
 [![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](#license)
 
 [Live Demo](https://demo.huilang.me/) · [API Reference](API.md) · [Go Agent Guide](https://github.com/huilang-me/cfsm-agent) · [Theme Development](theme-develop.md) · [Theme AI Prompt](theme-ai-prompt.md)
@@ -23,7 +23,7 @@ This fork adds optional [WebSSH, SFTP, and OneSSH-style MCP operations](docs/ope
 
 ## Overview
 
-CF-Server-Monitor is a server monitoring system designed for Cloudflare Workers. Each server runs an Agent that reports metrics to a Worker. The Worker stores data in D1 and pushes realtime updates through Durable Objects and WebSocket, providing free-hosted, low-maintenance realtime monitoring.
+This project is a fork and ongoing development of upstream CF-Server-Monitor. It preserves the monitoring Agent and Cloudflare architecture while adding optional WebSSH, SFTP, and MCP operations. Each server runs an Agent that reports metrics to a Worker. The Worker stores data in D1 and pushes realtime updates through Durable Objects and WebSocket for low-maintenance monitoring.
 
 It supports mainstream Linux distributions, Alpine Linux, OpenWrt, macOS, Synology DSM, Feiniu fnOS, Windows, and similar systems, and provides Docker image deployment.
 
@@ -105,7 +105,7 @@ Core flow:
 
 Recent changes:
 
-- CFSM Plus branch: added optional WebSSH, SFTP, and OneSSH-style MCP operations; encrypted reusable SSH credentials; per-host MCP permissions with permanent grants; and generic JSON / Codex TOML client config export. See [Operations and MCP](docs/operations.md).
+- `2.9.0` (CFSM Plus): forked from upstream CF-Server-Monitor `2.8.8 Beta3`; adds optional WebSSH, SFTP, and OneSSH-style MCP operations, encrypted SSH credential storage, per-host grants, permanent authorization, and generic JSON / Codex TOML config export. See [Operations and MCP](docs/operations.md).
 - `2.8.8`: Login now issues a `cfsm_ua` cookie so Cloudflare security rules can let the browser through; added an App Password for third-party apps / iOS widgets to gain additional permissions and bypass Turnstile; added Passkey login; added an instance name parameter for installing multiple independent instances on the same machine(agent >= 1.1.4); added a Ping source IP (`-ping_source`) field to the copy-install dialog.
 - `2.8.7`: Optimized scheduled task logic to reduce CPU usage and avoid exceeding free-tier limits. `/update` now enforces a 512KB body limit and returns 413 beyond it; Agent WSS connections for deleted servers are closed within 2 minutes; WSS reports now validate frame size and authenticated sessions survive transient D1 errors; batched samples keep only the latest 300. Added a server-side auto-discovery mechanism to automatically bind the server ID. Add custom User-Agent.Import and export include settings options. Resource alerts now support TCP/UDP connection counts. When no public IP is reported, fall back to the request header's source address.
 - `2.8.6`: WSS frontend subscription with 250ms batch reporting, added SMTP notification channel, added monthly traffic threshold alert, removed legacy database compatibility, added Docker installation method.
@@ -827,6 +827,9 @@ If this project is helpful to you, you can support future maintenance through th
 
 ## Credits
 
+- [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor): upstream project this fork is based on; developed under its MIT license.
+- [CloudSSH](https://github.com/newbietan/CloudSSH): SSH session module dependency (pinned commit documented in [Operations and MCP](docs/operations.md)); its Apache-2.0 license and NOTICE are preserved.
+- [OneSSH](https://github.com/Lynricsy/OneSSH): reference for MCP operations tool semantics; no Go source code was copied, and this project does not claim full compatibility.
 - [CF-Server-Monitor-Pro](https://github.com/a63414262/CF-Server-Monitor-Pro)
 - [Cloudflare Workers](https://workers.cloudflare.com/)
 - [Vue 3](https://vuejs.org/)
