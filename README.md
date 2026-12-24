@@ -4,7 +4,7 @@
 
 基于 Cloudflare Workers、D1 和 Durable Objects 的轻量级多服务器监控面板。
 
-**本分支新增可选的 [WebSSH、SFTP 和 OneSSH 风格 MCP 运维](docs/operations.md)**。设置可信 HTTPS 来源 `OPS_ORIGIN` 后，登录 CFSM 管理后台即可打开「运维 · MCP」，无需额外的运维口令。管理员须设置独立后台密码；SSH 凭据可由 Worker 加密托管并复用，MCP 客户端按主机和权限单独授权。未配置来源时默认关闭，不需要额外网关，不改探针。
+**本分支新增可选的 [WebSSH、SFTP 和 OneSSH 风格 MCP 运维](docs/operations.md)**。HTTPS 下运维入口默认启用；`OPS_ORIGIN` 是可选的来源限制，留空时可从当前 Worker 绑定的任意 HTTPS 域名访问，设置后则限制为指定来源。登录 CFSM 管理后台即可打开「运维 · MCP」，无需额外运维口令。配置 `OPS_CREDENTIAL_KEY` 后，SSH 凭据可由 Worker 加密托管并复用；MCP 授权可按主机和权限设置期限或永久，并复制/下载通用 JSON 或 Codex TOML 客户端配置。不需要额外网关，也不改探针。
 
 > 旧版若通过删除运维口令停用功能，但保留了 `OPS_ORIGIN`，请在升级前设置 `OPS_ENABLED=false`，否则升级后会启用运维入口。
 
@@ -29,7 +29,7 @@ CF-Server-Monitor 是一个部署在 Cloudflare Workers 上的服务器监控系
 
 支持主流 Linux 发行版、Alpine Linux、OpenWrt、macOS、群晖 DSM、飞牛 fnOS、Windows 等系统，并提供 Docker 镜像部署方式。
 
-高安全性：Agent 仅单向上报指标，不提供 WebSSH、远程命令下发或主控通道；支持非 root 运行，可降低监控组件被利用后的影响范围。
+高安全性：监控 Agent 仍只单向上报指标，不提供 WebSSH、远程命令下发或主控通道；可选运维功能由 Worker 独立连接 SSH/SFTP 主机，不经过 Agent。Agent 支持非 root 运行，可降低监控组件被利用后的影响范围。
 
 ## 目录
 
@@ -72,7 +72,8 @@ CF-Server-Monitor 是一个部署在 Cloudflare Workers 上的服务器监控系
 | 多视图前台     | 条形图、环形图、表格、地图视图，支持桌面端和移动端                                                        |
 | 管理后台      | 服务器增删改查、拖拽排序、隐藏服务器、导入导出、批量删除、刷新服务器列表缓存、数据库维护                                               |
 | 多系统 Agent | 主流 Linux、Alpine Linux、OpenWrt、群晖 DSM、飞牛 fnOS、FreeBSD、macOS、Windows，支持 Docker 镜像部署；默认 Go 版本，保留 Shell/PowerShell 版本 |
-| 实时推送      | Durable Objects + WebSocket，Agent 上报后前端即时刷新                                      |
+| 实时推送      | Durable Objects + WebSocket；启用 Agent WSS 且探针支持动态间隔提示时，有前端订阅按配置的 WSS 间隔上报，无订阅时回到普通间隔（至少 60 秒） |
+| 运维集成      | 可选 WebSSH 终端、SFTP 文件管理和 OneSSH 风格 MCP；支持按主机授权读取、写入与命令执行，并提供标准客户端配置导出 |
 | 告警通知      | 离线告警、恢复通知、到期提醒、资源负载告警                                                            |
 | 多语言       | 前端内置简体中文、繁體中文、English、日本語、Bahasa Indonesia、Français、Español 切换；通知消息支持同样 7 种语言；文档提供中文与英文入口              |
 | 多站点       | 支持 GitHub Pages 静态前台和多个 Worker API 聚合展示                                          |
@@ -90,6 +91,8 @@ flowchart LR
   Worker <--> DO["Durable Object<br/>WebSocket broadcast"]
   Worker --> Assets["Vue Dashboard<br/>Admin Panel"]
   Browser["Browser / Mobile / Widget"] <--> Worker
+  MCPClient["MCP Client"] -->|"/mcp · Bearer token"| Worker
+  Worker -->|"Optional SSH / SFTP"| SSHHost["Authorized SSH Hosts"]
 ```
 
 核心数据流：
@@ -104,6 +107,7 @@ flowchart LR
 近期变化：
 
 - `2.8.8`：登录下发 `cfsm_ua` Cookie 供 Cloudflare 安全规则放行；新增 APP Password，用于第三方 App / iOS 小组件获得更多权限并绕过 Turnstile；新增 Passkey 登录；新增实例名参数，支持在同一台机器安装多个独立实例（agent >= 1.1.4）；复制命令新增探测源 IP（`-ping_source`）输入框。
+- CFSM Plus 分支：新增可选 WebSSH、SFTP 和 OneSSH 风格 MCP 运维；Worker 可加密托管并复用 SSH 凭据，MCP 授权支持按主机配置权限、设为永久，并导出通用 JSON / Codex TOML 配置。详情见 [运维与 MCP 文档](docs/operations.md)。
 - `2.8.7`：优化定时任务逻辑，降低CPU负载，避免超出免费额度限制；`/update` 增加 512KB 请求体上限，超限直接返回 413；服务器被删除后，其 Agent 的 WSS 连接会在 2 分钟内自动断开；WSS 上报增加帧大小校验，D1 抖动时不再中断已认证会话；批量样本只保留最新 300 条。新增服务端自动发现机制自动绑定服务器ID。新增自定义UA；导入导出包含设置选项；资源负载告警新增 TCP/UDP 连接数监控。上报未探到公网 IP 时用请求头来源地址补位。
 - `2.8.6`：WSS前端订阅采用250毫秒批量上报，新增SMTP通知渠道，新增月度流量阈值告警，移除旧版数据库兼容性，新增Docker安装方式。
 - `2.8.5`：支持自定义 Ping 节点名称；增加ICMP模式；优化WSS响应逻辑；API接口优化；原皮前端优化；新增4个ping节点。
@@ -802,6 +806,7 @@ echo <CF_CDN_IP> <你的探针域名> | sudo tee -a /etc/hosts
 ## 相关文档
 
 - [API.md](API.md)：REST API、WebSocket、鉴权、错误码和数据结构
+- [docs/operations.md](docs/operations.md)：WebSSH、SFTP、MCP 客户端授权、配置导出与安全说明
 - [cfsm-agent](https://github.com/huilang-me/cfsm-agent)：Go 版本 Agent 配置、升级、日志与排障
 - [theme-develop.md](theme-develop.md)：第三方主题开发
 - [theme-ai-prompt.md](theme-ai-prompt.md)：主题开发 AI 提示词，直接粘贴给 AI 即可按项目规范开发主题

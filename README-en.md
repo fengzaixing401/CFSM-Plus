@@ -4,7 +4,7 @@
 
 A lightweight multi-server monitoring dashboard built on Cloudflare Workers, D1, and Durable Objects.
 
-This fork adds optional [WebSSH and read-only MCP](docs/operations.md) to the built-in admin panel. Disabled by default; no additional gateway or agent changes are required.
+This fork adds optional [WebSSH, SFTP, and OneSSH-style MCP operations](docs/operations.md). Operations are enabled by default over HTTPS; `OPS_ORIGIN` is an optional origin restriction. Leave it unset to allow any HTTPS hostname bound to the current Worker, or set it to restrict access to one trusted origin. Sign in to the CFSM admin panel to open Operations · MCP; no separate operations password is needed. With `OPS_CREDENTIAL_KEY` configured, the Worker can encrypt and reuse SSH credentials. MCP grants support per-host permissions, expiring or permanent tokens, and downloadable generic JSON / Codex TOML client configuration. No extra gateway or Agent changes are required.
 
 <p>
   <a href="README.md">简体中文</a>
@@ -27,7 +27,7 @@ CF-Server-Monitor is a server monitoring system designed for Cloudflare Workers.
 
 It supports mainstream Linux distributions, Alpine Linux, OpenWrt, macOS, Synology DSM, Feiniu fnOS, Windows, and similar systems, and provides Docker image deployment.
 
-Security is stricter by design: the Agent only reports metrics one way, does not provide WebSSH, remote command delivery, or a controller channel, and can run as a non-root user to reduce blast radius.
+Security is stricter by design: the monitoring Agent remains one-way and does not provide WebSSH, remote command delivery, or a controller channel. Optional operations connect from the Worker directly to SSH/SFTP hosts, never through the Agent. The Agent can run as a non-root user to reduce blast radius.
 
 ## Contents
 
@@ -70,7 +70,8 @@ Compared with traditional controller-style monitoring tools, CF-Server-Monitor i
 | Dashboard views | Bar chart, ring chart, table, and map views for desktop and mobile |
 | Admin panel | Server CRUD, drag sorting, hidden servers, import/export, batch delete, server-list cache refresh, database maintenance |
 | Cross-platform Agent | Mainstream Linux, Alpine Linux, OpenWrt, Synology DSM, Feiniu fnOS, FreeBSD, macOS, Windows, plus Docker image deployment; Go Agent by default, Shell/PowerShell still available |
-| Realtime push | Durable Objects + WebSocket refresh the UI immediately after Agent reports |
+| Realtime push | Durable Objects + WebSocket; when Agent WSS is enabled and the probe supports dynamic interval hints, reporting uses the configured WSS interval with a frontend subscriber and falls back to the regular interval (at least 60 seconds) without one |
+| Operations | Optional WebSSH terminal, SFTP file management, and OneSSH-style MCP; per-host read/write/command permissions and standard client config export |
 | Alerts | Offline alerts, recovery notices, expiration reminders, resource load rules |
 | Multi-language | Built-in Simplified Chinese, Traditional Chinese, English, Japanese, Indonesian, French, and Spanish frontend switch; notifications in the same seven languages; Chinese and English documentation |
 | Multi-site | GitHub Pages static frontend and aggregation of multiple Worker APIs |
@@ -88,6 +89,8 @@ flowchart LR
   Worker <--> DO["Durable Object<br/>WebSocket broadcast"]
   Worker --> Assets["Vue Dashboard<br/>Admin Panel"]
   Browser["Browser / Mobile / Widget"] <--> Worker
+  MCPClient["MCP Client"] -->|"/mcp · Bearer token"| Worker
+  Worker -->|"Optional SSH / SFTP"| SSHHost["Authorized SSH Hosts"]
 ```
 
 Core flow:
@@ -102,6 +105,7 @@ Core flow:
 
 Recent changes:
 
+- CFSM Plus branch: added optional WebSSH, SFTP, and OneSSH-style MCP operations; encrypted reusable SSH credentials; per-host MCP permissions with permanent grants; and generic JSON / Codex TOML client config export. See [Operations and MCP](docs/operations.md).
 - `2.8.8`: Login now issues a `cfsm_ua` cookie so Cloudflare security rules can let the browser through; added an App Password for third-party apps / iOS widgets to gain additional permissions and bypass Turnstile; added Passkey login; added an instance name parameter for installing multiple independent instances on the same machine(agent >= 1.1.4); added a Ping source IP (`-ping_source`) field to the copy-install dialog.
 - `2.8.7`: Optimized scheduled task logic to reduce CPU usage and avoid exceeding free-tier limits. `/update` now enforces a 512KB body limit and returns 413 beyond it; Agent WSS connections for deleted servers are closed within 2 minutes; WSS reports now validate frame size and authenticated sessions survive transient D1 errors; batched samples keep only the latest 300. Added a server-side auto-discovery mechanism to automatically bind the server ID. Add custom User-Agent.Import and export include settings options. Resource alerts now support TCP/UDP connection counts. When no public IP is reported, fall back to the request header's source address.
 - `2.8.6`: WSS frontend subscription with 250ms batch reporting, added SMTP notification channel, added monthly traffic threshold alert, removed legacy database compatibility, added Docker installation method.
@@ -800,6 +804,7 @@ The frontend may display Hong Kong, Macao, Taiwan, and country/region informatio
 ## Related Docs
 
 - [API.md](API.md): REST API, WebSocket, auth, error codes, and data structures
+- [docs/operations.md](docs/operations.md): WebSSH, SFTP, MCP grants, client config export, and security notes
 - [cfsm-agent](https://github.com/huilang-me/cfsm-agent): Go Agent configuration, upgrade, logs, and troubleshooting
 - [theme-develop.md](theme-develop.md): Third-party theme development
 - [theme-ai-prompt.md](theme-ai-prompt.md): Theme development AI prompt — paste it into an AI assistant to build themes that follow project rules
