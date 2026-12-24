@@ -1,844 +1,204 @@
-<div align="center">
+<h1 align="center">CFSM Plus</h1>
 
-# CFSM Plus · CF-Server-Monitor
+<p align="center">Monitor multiple servers on Cloudflare and manage them through a browser or a scoped MCP client.</p>
 
-CFSM Plus is a lightweight multi-server monitoring dashboard based on and developed from the upstream [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor), built on Cloudflare Workers, D1, and Durable Objects.
+<p align="center"><a href="./README.md">简体中文</a> | <a href="./README-en.md">English</a></p>
 
-This fork adds optional [WebSSH, SFTP, and OneSSH-style MCP operations](docs/operations.md). Operations are enabled by default over HTTPS; `OPS_ORIGIN` is an optional origin restriction. Leave it unset to allow any HTTPS hostname bound to the current Worker, or set it to restrict access to one trusted origin. Sign in to the CFSM admin panel to open Operations · MCP; no separate operations password is needed. With `OPS_CREDENTIAL_KEY` configured, the Worker can encrypt and reuse SSH credentials. MCP grants support per-host permissions, expiring or permanent tokens, and downloadable generic JSON / Codex TOML client configuration. No extra gateway or Agent changes are required.
-
-<p>
-  <a href="README.md">简体中文</a>
-  |
-  <a href="README-en.md">English</a>
+<p align="center">
+  <a href="./version.json"><img src="https://img.shields.io/badge/CFSM%20Plus-2.9.0-F59E0B?style=flat-square" alt="CFSM Plus 2.9.0"></a>
+  <a href="./wrangler.toml"><img src="https://img.shields.io/badge/Cloudflare-Workers-4B5563?style=flat-square" alt="Cloudflare Workers"></a>
+  <a href="./package.json"><img src="https://img.shields.io/badge/Node.js-22.13%2B-3776AB?style=flat-square" alt="Node.js 22.13+"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License"></a>
 </p>
-
-[![Workers](https://img.shields.io/badge/Workers-2.9.0-f38020?style=flat-square&logo=cloudflare&logoColor=white)](version.json)
-[![GitHub Stars](https://img.shields.io/github/stars/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/fengzaixing401/CFSM-Plus?style=flat-square&logo=github)](https://github.com/fengzaixing401/CFSM-Plus/forks)
-[![License](https://img.shields.io/badge/License-MIT-16a34a?style=flat-square)](#license)
-
-[Live Demo](https://demo.huilang.me/) · [API Reference](API.md) · [Go Agent Guide](https://github.com/huilang-me/cfsm-agent) · [Theme Development](theme-develop.md) · [Theme AI Prompt](theme-ai-prompt.md)
-
-</div>
 
 ## Overview
 
-This project is a fork and ongoing development of upstream CF-Server-Monitor. It preserves the monitoring Agent and Cloudflare architecture while adding optional WebSSH, SFTP, and MCP operations. Each server runs an Agent that reports metrics to a Worker. The Worker stores data in D1 and pushes realtime updates through Durable Objects and WebSocket for low-maintenance monitoring.
+CFSM Plus is a fork of [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor). It keeps the monitoring Agent, history charts, alerts and themes, and adds WebSSH, SFTP and a [scoped MCP service](./docs/operations.md) for AI agents.
 
-It supports mainstream Linux distributions, Alpine Linux, OpenWrt, macOS, Synology DSM, Feiniu fnOS, Windows, and similar systems, and provides Docker image deployment.
+**Monitoring requires no SSH access.** The Agent reports metrics and does not accept remote commands. For troubleshooting, the Worker connects separately to the SSH service you configure. You need neither a new monitoring Agent nor a separate gateway.
 
-Security is stricter by design: the monitoring Agent remains one-way and does not provide WebSSH, remote command delivery, or a controller channel. Optional operations connect from the Worker directly to SSH/SFTP hosts, never through the Agent. The Agent can run as a non-root user to reduce blast radius.
+If your site is running, go to [Quick start](#quick-start). To try the dashboard without a cloud database, use [local sample data](#local-development-and-tests).
 
-## Contents
+## Highlights
 
-- [Why CF-Server-Monitor](#why-cf-server-monitor)
-- [Features](#features)
-- [Architecture](#architecture)
-- [Version Notes](#version-notes)
-- [Quick Deployment](#quick-deployment)
-- [First Use](#first-use)
-- [Agent Parameters and Security](#agent-parameters-and-security)
-- [Configuration](#configuration)
-- [Notifications and Alerts](#notifications-and-alerts)
-- [Security Notes](#security-notes)
-- [Themes and Appearance](#themes-and-appearance)
-- [Upgrade and Maintenance](#upgrade-and-maintenance)
-- [Local Development](#local-development)
-- [Project Structure](#project-structure)
-- [FAQ](#faq)
-- [Screenshots](#screenshots)
-- [Support](#support)
-
-## Why CF-Server-Monitor
-
-Compared with traditional controller-style monitoring tools, CF-Server-Monitor is designed for low cost, low maintenance, and security-first operation:
-
-- Free hosting: the dashboard, API, database, and realtime push run on Cloudflare and are designed around free-tier limits; the default 60-second reporting interval supports roughly 60 servers, and changing it to 120 seconds can theoretically double that capacity.
-- One-way reporting: the Agent only reports metrics. Optional WebSSH connects directly from the Worker to an explicitly configured SSH service, never through the Agent.
-- Practical feature coverage: realtime metrics, history charts, maps, offline notifications, resource alerts, expiration reminders, theme store, multi-language UI, and mobile support are built in.
-- Dynamic Agent config delivery: ping nodes, collect interval, report interval, network interfaces, traffic reset day, upload/download traffic correction, and similar parameters can be changed from the admin panel and picked up by the Agent later; Worker URL, `API_SECRET`, and the auto-update switch require running the install command again.
-- Non-root installation: Linux systems with `systemd --user` can run the Agent as a regular user, with files stored under `~/.cf-probe/`.
-- Clock-tolerant reporting: the Go Agent uses the Worker's HTTP `Date` response header to calibrate sample timestamps and `boot_time`, reducing the impact of wrong local server time on history charts; it does not change the system clock.
-
-## Features
-
-| Area | Capabilities |
+| Task | How it works |
 | --- | --- |
-| Realtime monitoring | CPU, GPU, memory, swap, disk, disk IO, network, connections, process count, load average, uptime |
-| History | 7-day charts, long-range sampling, realtime network speed, monthly traffic and correction |
-| Network quality | Latency and packet loss tracking for CT, CU, CM, and BGP nodes; when three-net details are enabled, the dashboard samples up to 20 real points from the last 2 hours of D1 history and caches them for 5 minutes |
-| Dashboard views | Bar chart, ring chart, table, and map views for desktop and mobile |
-| Admin panel | Server CRUD, drag sorting, hidden servers, import/export, batch delete, server-list cache refresh, database maintenance |
-| Cross-platform Agent | Mainstream Linux, Alpine Linux, OpenWrt, Synology DSM, Feiniu fnOS, FreeBSD, macOS, Windows, plus Docker image deployment; Go Agent by default, Shell/PowerShell still available |
-| Realtime push | Durable Objects + WebSocket; when Agent WSS is enabled and the probe supports dynamic interval hints, reporting uses the configured WSS interval with a frontend subscriber and falls back to the regular interval (at least 60 seconds) without one |
-| Operations | Optional WebSSH terminal, SFTP file management, and OneSSH-style MCP; per-host read/write/command permissions and standard client config export |
-| Alerts | Offline alerts, recovery notices, expiration reminders, resource load rules |
-| Multi-language | Built-in Simplified Chinese, Traditional Chinese, English, Japanese, Indonesian, French, and Spanish frontend switch; notifications in the same seven languages; Chinese and English documentation |
-| Multi-site | GitHub Pages static frontend and aggregation of multiple Worker APIs |
-| Widget | iOS Scriptable widget script for quick mobile status checks |
-| Security | API Secret, admin password, JWT, Turnstile, CORS, CSP allowlists |
-| Theme ecosystem | Built-in theme, Mikus mode, theme store, third-party theme proxy and preview |
-| Cloudflare-friendly | Monthly table rotation, sampled history queries, caching, and rate controls for free-tier usage |
+| Find a struggling server | Check status in a list, chart or map, then compare historical metrics on the detail page |
+| Track network quality | Review transfer rates, monthly traffic, latency and packet loss |
+| Reduce idle reports | Compatible WSS Agents report less often when there are no live subscribers |
+| Troubleshoot in the browser | Open a WebSSH terminal or browse and transfer files over SFTP |
+| Connect an AI agent | Grant monitoring, file or command access per host, revoke individual tokens and review audit events |
 
-## Architecture
+## Quick deployment
 
-```mermaid
-flowchart LR
-  Agent["Server Agent<br/>Go / Shell / PowerShell"] -->|"POST /update"| Worker["Cloudflare Worker"]
-  Worker --> D1["Cloudflare D1<br/>servers / settings / history"]
-  Worker <--> DO["Durable Object<br/>WebSocket broadcast"]
-  Worker --> Assets["Vue Dashboard<br/>Admin Panel"]
-  Browser["Browser / Mobile / Widget"] <--> Worker
-  MCPClient["MCP Client"] -->|"/mcp · Bearer token"| Worker
-  Worker -->|"Optional SSH / SFTP"| SSHHost["Authorized SSH Hosts"]
-```
+### Update an existing site with Workers Builds
 
-Core flow:
+**This procedure updates an existing `cfsm-plus` Worker. It does not provision a new site.** You need access to the Cloudflare account that manages the Worker and a GitHub account that can connect the repository. Check that one active version serves 100% of traffic and has both a D1 binding named `DB` and a runtime Secret named `API_SECRET`.
 
-1. Add a server in the admin panel and copy the install command.
-2. Install the Agent on the target server.
-3. The Agent reports metrics to the Worker at the configured interval.
-4. The Worker verifies `API_SECRET`, writes to D1, and broadcasts realtime data through Durable Objects.
-5. The dashboard, server detail page, admin panel, and iOS widget read from the same API.
-
-## Version Notes
-
-Recent changes:
-
-- `2.9.0` (CFSM Plus): forked from upstream CF-Server-Monitor `2.8.8 Beta3`; adds optional WebSSH, SFTP, and OneSSH-style MCP operations, encrypted SSH credential storage, per-host grants, permanent authorization, and generic JSON / Codex TOML config export. See [Operations and MCP](docs/operations.md).
-- `2.8.8`: Login now issues a `cfsm_ua` cookie so Cloudflare security rules can let the browser through; added an App Password for third-party apps / iOS widgets to gain additional permissions and bypass Turnstile; added Passkey login; added an instance name parameter for installing multiple independent instances on the same machine(agent >= 1.1.4); added a Ping source IP (`-ping_source`) field to the copy-install dialog.
-- `2.8.7`: Optimized scheduled task logic to reduce CPU usage and avoid exceeding free-tier limits. `/update` now enforces a 512KB body limit and returns 413 beyond it; Agent WSS connections for deleted servers are closed within 2 minutes; WSS reports now validate frame size and authenticated sessions survive transient D1 errors; batched samples keep only the latest 300. Added a server-side auto-discovery mechanism to automatically bind the server ID. Add custom User-Agent.Import and export include settings options. Resource alerts now support TCP/UDP connection counts. When no public IP is reported, fall back to the request header's source address.
-- `2.8.6`: WSS frontend subscription with 250ms batch reporting, added SMTP notification channel, added monthly traffic threshold alert, removed legacy database compatibility, added Docker installation method.
-- `2.8.5`: Added custom Ping node names, ICMP mode, optimized WSS response logic, API interface optimization, and optimized frontend. Also added 4 default Ping nodes.
-- `2.8.4`: Added Agent WSS reporting and active hours. Agents use POST outside selected hours to reduce Do duration, and this requires Agent `v1.0.10+`. Also added account Do usage display with optimized Do broadcast requests when no frontend subscription exists to reduce idle quota consumption, added custom Webhook channel in notification settings, and added frontend WSS timeout configuration.
-- `2.8.3`: Added disk IO metrics, switched the default Agent to Go, and added realtime latency / packet-loss windows.
-- `2.8.2`: Added Go Agent support.
-- `2.8.1`: Optimized long-range D1 history reads, added resource load notifications, and improved the theme store API.
-- `2.8.0`: Added the theme store and one-click third-party theme switching.
-- `2.7.x`: Refactored database writes, monthly table rotation, notifications, security policy, billing fields, import/export, and admin workflows.
-
-For the full Go Agent changelog, see [cfsm-agent releases](https://github.com/huilang-me/cfsm-agent/releases).
-
-## Quick Deployment
-
-### Requirements
-
-- Cloudflare account
-- GitHub account
-- A strong `API_SECRET`, used as the Agent reporting secret and the initial admin password
-
-### Connect GitHub to the existing Worker
-
-This repository uses [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) to update **the existing `cfsm-plus` Worker**. Confirm that its `DB` binding points to `cfsm-plus-db` and that `API_SECRET` is a runtime secret. This workflow does not initialize a new site.
-
-1. In [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages), open **cfsm-plus → Settings → Builds → Connect**. Do not create another Worker or D1 database.
-2. Select GitHub, grant access only to the `CFSM-Plus` repository and save the settings below. Cloudflare manages branch controls separately from `wrangler.toml`.
+1. In [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages), select the existing `cfsm-plus` Worker. Open Settings → Builds and connect the GitHub repository.
+2. Configure [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) as follows. Keep development dependencies and disable preview builds for non-production branches.
 
 | Setting | Value |
 | --- | --- |
-| Production branch / root directory | `main` / `/` |
+| Production branch | `main` |
+| Root directory | `/` |
 | Build command | `npm run build:workers` |
 | Deploy command | `npm run deploy:workers` |
-| Preview builds | Disabled |
-| Dependency installation / build token | Cloudflare defaults, including development dependencies |
 
-3. Check the commit and result in the first build log. Confirm the active deployment, D1 binding, both Durable Objects, single Cron trigger and admin login. If connecting does not start a build, the next push to `main` will.
+The build runs the full test suite before generating frontend assets. The [deployment script](./scripts/deploy-worker.js) allows only `main` to deploy from Workers Builds and reuses the active D1 database ID. It stops on split traffic, missing bindings or unreadable configuration. A direct `wrangler deploy` skips these checks.
 
-The build runs `test:all` before generating `dist`. The deploy command checks the branch and reuses the `DB` ID of the version serving 100% of traffic. It stops if it cannot read the binding, `API_SECRET` is missing or traffic is split. **Do not replace the deploy command with plain `wrangler deploy`**: it bypasses these checks and could provision an empty database.
+### Verify the deployment
 
-`keep_vars` preserves runtime variables such as `OPS_ORIGIN` and `CORS_ALLOWED_ORIGINS`. Keep runtime secrets in the Worker's Variables and Secrets, not in Git, GitHub Actions or build variables. GitHub Actions independently runs tests and a packaging dry run. It does not deploy the Worker.
+Confirm the active commit in Cloudflare, check the version at `/api/config` and sign in at `/admin`. The [Wrangler configuration](./wrangler.toml) declares the following resources:
 
-## First Use
-
-### Admin Login
-
-After deployment, open:
-
-```text
-https://your-worker-domain/admin#/admin
-```
-
-Default credentials:
-
-| Item | Default |
+| Binding or trigger | Purpose |
 | --- | --- |
-| Username | `admin` |
-| Password | `API_SECRET` |
+| `DB` | D1 storage for servers, settings, metric history and operations data |
+| `ASSETS` | Frontend assets from `dist` |
+| `METRICS_BROADCASTER` | `MetricsBroadcaster` for live metrics and WebSocket broadcasts |
+| `OPS_TERMINAL` | `OpsTerminal` for browser terminals and file connections |
+| `*/1 * * * *` | Minute checks; the Worker also schedules maintenance at the top of each UTC hour. No second Cron trigger is needed. |
 
-Change the admin username and password after login. The admin password can be separated from `API_SECRET`; Agent reporting still uses the Cloudflare `API_SECRET` environment variable.
+## Quick start
 
-### Edit a Specific Server Directly
+### 1. Sign in
 
-The admin panel can open a server's edit modal directly from a URL parameter, which is useful for jumping in from third-party apps, theme entry points, or bookmarks:
+Open `/admin` on the Worker domain. Unless you have customized the credentials, the username is `admin` and the initial password is the value of `API_SECRET`. Set a separate admin password, then sign out and back in. The Agent keeps its original reporting secret.
 
-```text
-https://your-worker-domain/admin?edit=<serverId>
-```
+### 2. Connect your first server
 
-- `serverId` is the server ID (UUID). You can find it in the address bar of the server detail page `/#/server/<id>`, or as `data-server-id` on a row in the admin server list.
-- In multi-site mode, append `apiIndex` to select a site, e.g. `https://your-worker-domain/admin?edit=<serverId>&apiIndex=1`.
+1. Enter a name in server management and select **Add server**.
+2. Use the copy action on that server's row and choose the target operating system and Agent version.
+3. Run the generated install command on the server. It contains reporting credentials, so do not share it publicly.
+4. After the first report, check the dashboard for online status, CPU, memory and network rates. Open the server to view its history.
 
-### Add a Server
+For larger fleets, you can enable auto-discovery in site settings. See the [Go Agent guide](https://github.com/huilang-me/cfsm-agent) for installation, upgrades and removal.
 
-1. Open `/admin#/admin`.
-2. Enter a server name.
-3. Add the server.
-4. Click the copy button, choose the target system and Agent version. On Linux you can also choose the installation user and optionally set a Ping source IP.
-5. Run the generated command on the target server.
+### 3. Choose an access method (optional)
 
-For larger fleets you can enable **Auto Discovery** under Settings → Site Settings: install the Agent without `-id` and the server is created automatically on the first report. The name comes from `-name`, or the client IP (`CF-Connecting-IP`) when omitted. An existing server with the same name is never reused: the server rejects that report with 404 and the agent logs a hint and exits instead. New servers may take up to 2 minutes to appear on the dashboard; creation failures, or a server that does not have Auto Discovery enabled, also log a single hint and exit without retrying, notifying, or leaving any marker file behind. The switch is off by default.
+Skip this step if you only need the dashboard. In **Operations · MCP**, you can issue a read-only monitoring token without setting up SSH. For the browser terminal or file manager, configure an SSH account on a trusted page and verify the host fingerprint through an independent channel.
 
-After Auto Discovery is saved, a copy button appears next to the switch in Settings → Site Settings and copies this `-id`-free Linux install command.
+## Monitoring and alerts
 
-Install command without `-id` (Linux, OpenWrt, Synology DSM, FreeBSD, macOS):
+- **Resources and traffic:** CPU, GPU, memory, swap, disk IO, load, process count, TCP/UDP connections and monthly traffic.
+- **Network quality:** compare latency and packet loss across probe targets, then use history charts to locate the start of an incident.
+- **Notifications:** configure offline and recovery events, resource thresholds, monthly traffic limits and expiry reminders. Send a test notification before saving SMTP, custom webhook or other channel settings.
+- **Views:** bar, ring, table and map views, multiple languages, third-party themes and aggregation across Workers. GitHub Pages hosts only a static frontend, not operations endpoints.
 
-```bash
-# name defaults to the machine's public IP
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -secret=SECRET -url=WORKER_URL
+### How often do transfer rates update?
 
-# explicit name
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -secret=SECRET -url=WORKER_URL -name=hk-1
-```
+When Agent WSS is enabled and the Agent supports interval hints, the server recommends the next report time based on live frontend subscriptions. One subscriber and many subscribers use the same interval.
 
-On Windows (administrator PowerShell), also without `-id`:
-
-```powershell
-$script = "$env:TEMP\install-cf-probe.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.ps1" -OutFile $script -UseBasicParsing
-PowerShell -ExecutionPolicy Bypass -File $script install -secret=SECRET -url=WORKER_URL -name=hk-1
-```
-
-## Agent Parameters and Security
-
-Starting from V2.8.3, the default Agent is the standalone [cfsm-agent](https://github.com/huilang-me/cfsm-agent). The installed service name is `cf-probe`. After adding a server, copy the install command from the admin panel; it generates the full command for the target system, server ID, Worker URL, and current parameters.
-
-See [cfsm-agent](https://github.com/huilang-me/cfsm-agent) for full install paths, logs, status checks, and upgrade behavior.
-
-### Common Parameters
-
-| Parameter | Description | Default |
-| --- | --- | --- |
-| `-id` | Unique server ID | Required (optional when Auto Discovery is on) |
-| `-name` | Server name used when Auto Discovery creates the server | Client IP (`CF-Connecting-IP`) |
-| `-secret` | Agent reporting secret; must match `API_SECRET` | Required |
-| `-url` | Worker reporting URL | Required |
-| `-instance` | Instance name; allows multiple independent instances on one machine | Empty (default instance) |
-| `-ping_source` | Source IP used for ping probes; set only via install arguments, never overridden by server-side config | Empty (system routing) |
-| `-collect_interval` | Local collection interval; `0` disables extra sampling | `0` |
-| `-interval` | Reporting interval in seconds | `60` |
-| `-ct` / `-cu` / `-cm` / `-bd` | Custom network quality test nodes, supports `host[:port]` | Built-in nodes |
-| `-reset_day` | Monthly traffic reset day | `1` |
-| `-rx_correction` | Download traffic correction in GB | Empty |
-| `-tx_correction` | Upload traffic correction in GB | Empty |
-
-`-collect_interval` controls local sampling. `-interval` controls reporting frequency. Shorter intervals increase Workers requests and D1 writes.
-
-### Ping Source IP (Optional)
-
-The admin "copy install command" dialog provides a "Ping Source IP" field, which maps to the `-ping_source=IP` install argument. Leave it empty to keep the previous behavior and let the system routing choose the source IP.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -id=<server-id> -secret='<API_SECRET>' -url=https://<your-worker>/update -ping_source=192.0.2.10
-```
-
-- The IP must already be configured on the machine and may be IPv4 or IPv6. Both TCP and ICMP probes bind to that source address, and DNS resolution filters targets by address family to avoid dual-stack hostnames resolving to the wrong family.
-- When set, the reported IP is that address itself (public IP lookup is skipped). Only the matching address family is reported and the other is left empty (shown as `0` in the dashboard), so the server cannot identify a node by an address that differs from the actual probe source.
-- The value is written only from install arguments. It is excluded from the server config MD5 comparison and is never overwritten by server-side config; to change it, re-run the install command with the new `-ping_source`.
-- Requires an Agent version that supports this argument (`v1.1.5` or later). The Docker container entrypoint does not read this value, so the field is hidden when Docker is selected.
-
-### Multiple Instances
-
-Both the admin copy-install command and the Auto Discovery command provide an "Instance name" field. Set a name (letters, digits, underscores and hyphens only, up to 32 characters) to install multiple independent Probe instances on the same machine. Leave it empty to use the default instance, preserving the previous behavior.
-
-```bash
-# Install an independent instance named alpha
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install -id=<server-id> -secret='<API_SECRET>' -url=https://<your-worker>/update -instance=alpha
-```
-
-The instance name is used as a suffix for the service name and the config/traffic-data paths (for example `cf-probe-alpha`), so each instance keeps its own process, configuration and traffic data. Windows commands and Auto Discovery commands support this parameter as well.
-
-To uninstall, target a single instance or remove every instance on the machine:
-
-```bash
-# Uninstall only the alpha instance
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- uninstall -instance=alpha
-
-# Uninstall every Probe instance on this machine
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- uninstall --all
-```
-
-On Windows PowerShell, append `-instance=alpha` or `--all` after `uninstall`, for example:
-
-```powershell
-PowerShell -ExecutionPolicy Bypass -File $script uninstall -instance=alpha
-```
-
-### Non-root Install (Recommended)
-
-Non-root installation is recommended on Linux systems that support `systemd --user`. The admin install command offers “Current user” and “Dedicated cfsm user”: the first runs directly as the invoking user, while the second creates and switches to `cfsm`. Files are stored in that user's `~/.cf-probe/`.
-
-For a regular user service to keep running after logout, run this as root:
-
-```bash
-loginctl enable-linger username
-```
-
-When uninstalling, select the user that originally installed the Agent. For OpenWrt, Alpine/OpenRC, Synology DSM, and other systems without `systemd --user`, use the matching system command.
-
-### Docker Deployment
-
-The admin copy-install dialog lets you choose Docker as the target system, generating a container command like the one below (server ID, secret, and Worker URL are filled in automatically for the current server; the image tag defaults to `latest` and can be customized in the Agent version field):
-
-```bash
-docker run -d --name cf-probe --restart=unless-stopped --network=host --pid=host --cap-drop=ALL --cap-add=NET_RAW \
-  -v cf-probe-data:/data \
-  -v /etc/os-release:/etc/os-release:ro \
-  -e SERVER_ID=<server-id> -e SECRET='<API_SECRET>' -e WORKER_URL=https://<your-worker>/update \
-  ghcr.io/huilang-me/cfsm-agent:latest
-```
-
-On Synology DSM, mount the version file as well, otherwise the panel can only show the image's OS name: add `-v /etc/defaults/VERSION:/etc/defaults/VERSION:ro` to the command.
-
-Collect interval, report interval, ping nodes, network interface, traffic reset day, and upload/download correction are pulled dynamically by the Agent from the admin panel via `SERVER_ID`, so they do not need to be repeated in the command; changing the image tag upgrades or rolls back to that version. To remove the container:
-
-```bash
-docker rm -f cf-probe && docker volume rm cf-probe-data
-```
-
-## Configuration
-
-### Worker Environment Variables
-
-| Variable | Required | Description |
-| --- | --- | --- |
-| `API_SECRET` | Yes | Agent reporting secret and initial admin password |
-| `API_BASE` | No | Worker API base URLs for frontend requests, comma-separated; useful for multi-Worker aggregation or separated frontend/backend deployments |
-| `CORS_ALLOWED_ORIGINS` | No | Allowed API origins, comma-separated |
-
-### GitHub Pages Static Frontend
-
-To publish a standalone static frontend connected to remote Worker APIs, run `.github/workflows/deploy-github-page.yml` manually. Pushes do not trigger this workflow.
-
-| Secret | Description |
+| Scenario | Reporting interval |
 | --- | --- |
-| `API_BASE` | Worker API base URLs, comma-separated |
-| `TITLE` | Static frontend title |
-| `BACKGROUND_IMAGE` | Background image URL |
-| `CSP_STATIC` | Extra CSP allowlist for static resources |
-| `CSP_API` | Extra CSP allowlist for API / WebSocket endpoints |
+| WSS with a live subscriber | `wss_report_interval`, 2 seconds by default, configurable from 1 to 5 seconds |
+| WSS without subscribers | The greater of `report_interval` and 60 seconds |
+| Regular HTTP reports | `report_interval`, 60 seconds by default; options are 30, 60, 120 or 180 seconds |
 
-Build command:
+These intervals govern reporting, not local sampling. After the first successful WSS report, D1 history writes follow the regular interval independently. Fewer idle messages do not imply a proportional drop in Durable Objects duration. Check Cloudflare usage for actual consumption.
 
-```bash
-npm run build:github-page
-```
+## WebSSH and SFTP
 
-### Admin Settings
+The terminal and file manager accept temporary logins or reuse credentials encrypted by the Worker. Browser SFTP starts in the login directory. Uploads and downloads are limited to **8 MiB per file**. Uploads create new files only and never overwrite existing files.
 
-| Category | Main options |
+Set a dedicated `OPS_CREDENTIAL_KEY` before storing credentials. The Worker encrypts credentials for storage in D1 and handles plaintext when connecting. Losing or directly replacing the key requires re-entering existing credentials.
+
+## Connect an MCP client
+
+Open **Operations · MCP → MCP authorization**. Name the client, select 1–32 hosts and choose **1–90 days or permanent access**. Start with a short-lived read-only token and grant additional access only when needed.
+
+| Permission | Capabilities |
 | --- | --- |
-| Site | Title, background, favicon, default display mode, default appearance, default language, three-net details, public access, auto discovery (with a copy button for the `-id`-free Linux install command) |
-| Server | HTTP/WSS report intervals, collect interval, ping nodes, network interfaces, monthly traffic, price, expiration, auto-renew |
-| Security | Admin account, password, JWT Secret, custom User-Agent, Turnstile, app access password |
-| Notifications | Offline alerts, expiration reminders, resource alerts, test notification |
-| Appearance | Custom CSS, custom `<head>`, CSP allowlists, Mikus mode |
-| Database | Upgrade database, clear history |
-| Cloudflare usage | Query D1 row reads/writes and Workers requests |
+| Read-only monitoring | `hosts_list`, `host_status` and `monitor_overview` return authorized hosts and recent reports without SSH |
+| File read | `file_list` and `file_read` list directories and read text |
+| File write | Includes read access and allows writes on authorized hosts |
+| Command execution | `exec` runs non-interactive commands; `memory_recall` and `memory_remember` retrieve and save operations notes |
 
-### iOS Scriptable Widget
+File and command tools require managed SSH credentials for the target host. **Command execution grants the SSH account's command privileges, including file access. File permission checkboxes do not restrict shell commands.** Use a dedicated, least-privileged account.
 
-The project includes [scripts/ios-scriptable-widget.js](scripts/ios-scriptable-widget.js), which can show a single server on the iPhone home screen.
+After issuing a token, copy or download generic JSON or Codex TOML from the result screen and import it into your client. The endpoint uses Streamable HTTP (`POST /mcp`) with a Bearer token in the `Authorization` header. Never put the token in a URL.
 
-Usage:
+The full token appears only once and is included in the exported configuration. Keep it in private client settings. Permanent tokens do not expire. Signing out or changing the admin password does not revoke them; revoke unused tokens in the authorization list.
 
-1. Install Scriptable on iPhone.
-2. Create a new script and paste the contents of `scripts/ios-scriptable-widget.js`.
-3. Set `CONFIG.baseURL` at the top of the script to your site URL.
-4. Add a Scriptable widget and select the script.
-5. Put the server ID in the widget Parameter field, or use `id:SERVER_ID`.
+## Environment variables and security
 
-The widget shows online status, CPU, memory, disk, monthly traffic, realtime upload/download speed, and update time. The actual refresh interval is controlled by iOS.
-
-All three scripts support `CONFIG.userAgent`. If the Cloudflare security rule above is enabled, set it to the custom UA from the admin panel, otherwise the widget requests are challenged. Leave it empty to use Scriptable's default UA.
-
-If the site is not public, or the widget should show hidden servers, put the admin panel's Security → App Access Password into `CONFIG.appPassword`; the scripts send it as the `X-App-Password` header.
-
-To watch several servers at once, use [scripts/ios-scriptable-widget-multi.js](scripts/ios-scriptable-widget-multi.js): leave the Parameter empty to show all public servers, set `server-a,server-b` to show only those, or set a single server to get the detail view (with three-net latency bars). Servers are paged automatically (1 per page on small/medium widgets, 2 per page on large ones), and `page:2` (also `p2`, `2`, or `第2页`) selects a page for smart stacks. It requests `/api/servers` (the full list), so it costs more D1 reads than the single-server widget when you have many servers.
-
-### Third-party App
-
-A community-developed third-party mobile app is available for Android and iOS:
-
-- Project URL: <https://github.com/chaos-zhu/cf_monitor_app>
-
-> **Third-party risk notice**: This app is maintained by a third-party developer and is not an official part of this project. The maintainers of this project are not responsible for its code, security, or data behavior.
-
-## Notifications and Alerts
-
-Configure notifications in Admin -> Global Settings -> Notifications. Notification delivery has three channel modes: built-in channels, SMTP email, and custom Webhook. When custom Webhook is selected, the backend sends only the Webhook request and does not call the built-in channel.
-
-**Notification Language** sets whether alert messages (event names and message text) are sent in Chinese, English, or Spanish. The default is Chinese. Fixed text inside custom templates and Webhook bodies is not translated.
-
-### Built-in Channels
-
-Built-in channels are detected from the Bot Token format.
-
-| Platform | Bot Token format | Chat ID |
-| --- | --- | --- |
-| Telegram | BotFather Bot Token | User, group, or channel ID |
-| WeCom | Group robot Webhook URL | Empty |
-| Feishu | Group robot Webhook URL | Empty |
-| DingTalk | Custom robot Webhook URL | Empty |
-| OneBot / QQ | `onebot:http://host/send_private_msg?...` or `send_group_msg` | User ID or group ID |
-| Bark | `https://api.day.app/xxxx/` or `bark:https://example.com/xxxx/` | Empty |
-| ServerChan | `scx-<uid>-<token>` (Max), `sctp<uid>t...` (SC3), `SCT...`, `https://sctapi.ftqq.com/<SendKey>.send`, or `server:https://example.com/s/<SendKey>.send` | Empty |
-| WxPusher | `https://wxpusher.zjiecode.com/api/send/message/[SPT_xxx]/Hello` | Empty |
-| Gotify | `https://gotify.example.com/message?token=xxx` | Empty |
-
-### SMTP Email
-
-When the SMTP email channel is selected, fill in the SMTP host, port, encryption, username, password, sender and recipients in the settings panel — no manual string assembly needed. The backend serializes them into the `tg_bot_token` field using the `smtp://` prefix protocol and sends plain-text email directly via [`cloudflare-smtp`](https://github.com/Bruol/cloudflare-smtp) (built on `cloudflare:sockets`).
-
-Config format (generated by the frontend; also usable when typing the prefix protocol into the built-in Bot Token field):
-
-```text
-smtp://<username>:<password>@<host>:<port>?from=<sender>&to=<rcpt1,rcpt2>&secure=<auto|tls|starttls>
-```
-
-Notes:
-
-- **Cloudflare Workers permanently blocks outbound port 25.** Only `465` (implicit TLS) and `587` (STARTTLS) work; `secure` is inferred from the port when omitted.
-- Special characters in username/password must be URL-encoded (e.g. `@` as `%40`); the frontend form handles this automatically.
-- QQ / 163 mailboxes require an **SMTP authorization code**, not the login password. Sender defaults to the username when left empty.
-- Only plain-text email is sent (no HTML, attachments or CC). Failed sends retry up to `NOTIFICATION_MAX_RETRIES` times.
-- Deliverability also depends on the mail provider's checks of Cloudflare egress IPs and SPF / DKIM.
-
-### Custom Webhook
-
-Custom Webhook supports `GET` and `POST`:
-
-- `POST`: supports `JSON`, `x-www-form-urlencoded`, or `Text`. The default JSON body contains only `title` and `content`.
-- `GET`: uses the same parameter editor and appends values to the URL query. Parameters may be written as a JSON object or as QueryString, for example `title={{emoji}} {{event}}&content={{notification}}`.
-- Headers may be written as a JSON object or as multiline `Header: value` text.
-- Test notification uses the current notification template before sending, so it can validate the final platform payload before saving.
-
-Default Webhook parameters:
-
-```json
-{
-  "title": "{{emoji}} {{event}}",
-  "content": "{{notification}}"
-}
-```
-
-Default notification template:
-
-```text
-{{emoji}}【CF Server Monitor】{{event}}
-
-{{message}}
-
-{{time}}
-```
-
-Available template variables:
-
-| Variable | Description |
+| Name | Configuration and purpose |
 | --- | --- |
-| `{{emoji}}` | Event icon: recovery/test uses `✅`, offline/alert uses `❌`, expiration/mixed status uses `⚠️` |
-| `{{event}}` | Event name, such as `Offline Alert` or `Resource Recovery` |
-| `{{client}}` / `{{clients}}` | Server names in this notification, joined by comma for multiple servers |
-| `{{count}}` | Number of affected servers; not shown by the default template, but available for custom templates |
-| `{{message}}` | Detailed notification list |
-| `{{time}}` | Send time formatted in the notification timezone |
-| `{{notification}}` | Full content after applying the notification template, usually used as Webhook `content` |
-| `{{title}}` | Fixed title `💌 Cloudflare Server Monitor` |
+| `API_SECRET` | Required runtime Secret for Agent reports and initial admin login |
+| `OPS_CREDENTIAL_KEY` | Separate Secret required for managed SSH credentials: 32 random bytes encoded as 64 hexadecimal characters |
+| `OPS_ENABLED` | Operations are enabled by default over HTTPS. Set to `false` to disable operations and MCP. |
+| `OPS_ORIGIN` | Optional restriction to one trusted HTTPS origin without a path or trailing slash |
+| `API_BASE` | Optional comma-separated Worker API addresses for the frontend |
+| `CORS_ALLOWED_ORIGINS` | Optional list of origins allowed to access the API across origins |
 
-Supported alert types:
+With `OPS_ORIGIN` unset, operations endpoints are available on all HTTPS hostnames of the Worker and still require authentication. If you use third-party themes or custom scripts, set `OPS_ORIGIN` to a fresh, dedicated hostname before saving credentials. That origin serves only the isolated built-in UI.
 
-- Offline alert: notify after a node stays offline for the configured delay; send recovery notice when it returns.
-- Expiration reminder: notify daily 1 to 7 days before expiration at the configured notification timezone and expiration notification time, or disable it.
-- Resource alert: define rules for CPU, memory, disk, inbound/outbound network speed, TCP/UDP connection counts, and similar metrics.
+> **Upgrade note:** `OPS_PASSWORD_HASH` is no longer read. If you previously disabled operations by removing that secret, explicitly set `OPS_ENABLED=false` before upgrading. Disabling operations does not permanently revoke MCP grants.
 
-Send a test notification before saving.
+Store production secrets as Worker runtime Secrets, never in Git or frontend build variables. See the [operations guide](./docs/operations.md) for host binding, auditing and shutdown procedures.
 
-## Security Notes
+## Local development and tests
 
-### API Secret
-
-- Use a random strong value and avoid characters that are likely to be escaped by shells or URLs.
-- After changing `API_SECRET`, redeploy the Worker and reinstall or update all Agents.
-- Keep the admin password separate from `API_SECRET` for long-term use.
-
-### JWT and WebSocket Auth
-
-- A successful admin login issues a JWT valid for 7 days; the frontend uses it for later admin requests and stores it in the `cfsm_auth` HttpOnly cookie.
-- Private sites (`is_public !== 'true'`) require login for `/api/servers`, `/api/server`, `/api/history/all`, and `/api/ws`; unauthorized WebSocket connections are never forwarded to the Durable Object.
-- `/api/ws` accepts three JWT sources: `Authorization: Bearer <token>`, `Cookie: cfsm_auth=<token>`, and the `token` / `auth_token` / `ws_token` query parameters.
-- Native browser WebSocket cannot set an `Authorization` header, so the built-in same-origin frontend uses the `cfsm_auth` cookie, while cross-origin connections append `token=<jwt>` to the URL.
-- Tokens in query parameters may appear in access logs; only use HTTPS and avoid sharing WebSocket URLs that contain a token.
-- The admin panel can configure the frontend WSS timeout in minutes: the default `0` never disconnects based on connection age; a positive value closes the built-in frontend subscription at the limit and prompts the user to close or continue.
-
-### Passkey Login
-
-Administrators can add multiple passkeys in the admin settings and sign in using the Passkey button. Password login remains available. Supported authenticators include iCloud Keychain, Windows Hello, and FIDO2 security keys such as compatible YubiKeys. Security keys must support user verification and may need a FIDO2 PIN.
-
-Use the Worker's own HTTPS admin URL to register and sign in. Passkeys are bound to the login domain; a different domain requires a new registration. Cross-origin frontends such as GitHub Pages cannot use the Worker's passkeys directly.
-
-Adding or deleting a passkey requires an authenticated admin session and the current password. Select **Add Passkey**, then choose your device or security key in the system prompt. The server stores public keys, never private keys. Keep a strong independent admin password and at least one backup credential.
-
-Login challenges are stored briefly in D1. Each source IP can create up to five login challenges per minute, and up to 100 unexpired login challenges can exist at once. Clients sharing an IP share the per-source limit. Retry later if a limit is reached. Enable login Turnstile and, where appropriate, Cloudflare security rules or rate limiting on `/admin/api` for additional protection against abuse and quota consumption.
-
-### Turnstile
-
-Cloudflare Turnstile can be enabled from the admin panel to reduce abuse of public APIs and login endpoints. In multi-site mode, use the same Site Key across sites when Turnstile is enabled.
-
-### App Access Password
-
-Admin panel → Security → App Access Password accepts a 16-32 character password (printable ASCII, no spaces). Leave it blank to disable. Third-party apps and iOS widgets that send `X-App-Password: <password>` get read-only access equivalent to a logged-in viewer: data from private sites, `is_hidden` servers, and history beyond 24 hours.
-
-This password cannot be used for admin operations. Change it in the admin panel if it leaks. When global Turnstile is enabled, requests carrying the correct password skip it too; Turnstile on the login endpoint still applies.
-
-### Cloudflare security rule
-
-When scanners keep hitting the monitor domain, every request still counts against the Workers request quota. Cloudflare can challenge requests before they reach the Worker: only Agents carrying the custom UA and browsers holding the `cfsm_ua` cookie from a successful admin login are let through.
-
-**Requirements**
-
-- The domain is hosted on Cloudflare and bound to the Worker.
-- Agent version ≥ `1.1.4`, Workers version ≥ `2.8.7`.
-
-**Steps**
-
-1. Open the admin panel → Settings → Security → Custom UA, enter a custom string (the examples below use `myUa/name`), and save.
-2. Wait a few minutes for the new UA to reach every Agent through the `/update` response header or the WSS ack before continuing.
-3. In the Cloudflare dashboard → select the bound domain → Security → Security rules → Create rule:
-   - **Expression** (replace the host and UA with your own values):
-
-     ```
-     (http.host eq "tz.example.com" and http.user_agent ne "myUa/name" and not http.cookie contains "cfsm_ua=myUa%2Fname")
-     ```
-
-   - **Action**: Managed Challenge or JavaScript Challenge.
-
-   The expression challenges only requests that target the monitor host, do not carry the custom UA, and do not carry the admin login cookie. Agents pass via their UA; a logged-in browser passes via `cfsm_ua`.
-
-4. After saving, a private window should hit the challenge page, while the admin panel no longer does once you are logged in.
-
-**About the `cfsm_ua` cookie**
-
-- A successful login sets `cfsm_ua` alongside `cfsm_auth`. Its value is the custom UA from the admin panel, with `HttpOnly; Path=/; SameSite=Lax`, and it expires together with the login (7 days).
-- The value is URL-encoded, so `myUa/name` is stored as `myUa%2Fname`; match the **encoded** form in the rule.
-- Logout clears it, and it never exists while logged out. Sessions created before this feature was deployed need to log in once more.
-
-**Notes**
-
-- `http.host` must be the exact hostname the monitor is served on (for example `tz.example.com`). A root-domain rule will not match the monitor, and a wildcard or `contains` match will challenge other services on the same domain.
-- **Do not change the custom UA while the rule is enabled.** Agents would report a UA that no longer matches. The correct order is: pause the rule → change the UA → wait a few minutes for it to reach the Agents → update both the UA and the encoded cookie value in the rule → re-enable the rule.
-- The iOS Scriptable widget, custom scripts, and third-party API clients do not carry the admin cookie and will be challenged. They must send `User-Agent: <custom UA>` to pass.
-- Once the challenge is in place, you can turn off the global Turnstile verification in the admin panel to avoid verifying the same request twice.
-- This rule reduces scanner noise only: `cfsm_ua` is a fixed, forgeable string and must not be treated as access control.
-- Opening the admin panel while logged out means passing the challenge first. The login request relies on the `cf_clearance` cookie from that challenge; if it has expired and login seems to do nothing, reload the page to pass the challenge again.
-
-### CORS
-
-Same-origin access is recommended by default. If you use an external static frontend or multi-site aggregation, add trusted origins to `CORS_ALLOWED_ORIGINS`.
-
-### CSP
-
-The project enables a conservative Content Security Policy by default. Third-party backgrounds, external CSS/JS, fonts, images, and WebSocket/API origins must be added to the CSP allowlists in the admin panel before they can load.
-
-Built-in sources include Cloudflare Turnstile, Cloudflare Analytics, Google Fonts, GitHub Raw, and several public APIs. Review third-party scripts before allowing them.
-
-## Themes and Appearance
-
-The project includes a built-in theme and supports:
-
-- Dark / light display
-- Multi-language frontend switch (7 languages)
-- Custom background, favicon, CSS, and `<head>`
-- Mikus mode
-- Theme store
-- Third-party GitHub tree theme URLs
-- Admin-only theme preview
-
-Third-party themes only proxy `index.html` and `assets/` from the theme repository. The admin panel always uses the built-in theme. For custom theme development, see:
-
-- [theme-ai-prompt.md](theme-ai-prompt.md): Theme development AI prompt — paste the whole block into an AI coding assistant; includes the core data flow, D1 consumption rules and a pre-delivery checklist (Chinese)
-- [theme-develop.md](theme-develop.md): Full API field reference and auth details
-
-## Upgrade and Maintenance
-
-### Upgrade Worker
-
-After connecting the repository, merge into `main` to trigger Workers Builds. Test upstream changes on a separate branch, including the CFSM Plus operations features, single Cron and Worker bindings. If a build fails, check the Cloudflare build log rather than recreating resources.
-
-### Upgrade Agent
-
-The Go Agent keeps existing configuration. Re-running the install command upgrades it. With multiple instances, re-run the install command with the same `-instance` for each instance.
-
-Linux / OpenWrt / Synology DSM / FreeBSD / macOS:
+Use Node.js 22.13 or later. Install dependencies and build the frontend from the repository root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- install
-```
-
-Windows administrator PowerShell:
-
-```powershell
-$script = "$env:TEMP\install-cf-probe.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.ps1" -OutFile $script -UseBasicParsing
-PowerShell -ExecutionPolicy Bypass -File $script install
-```
-
-### Uninstall Agent
-
-Go Agent:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.sh | sh -s -- uninstall
-```
-
-See "Multiple Instances" above for uninstalling a single instance or all instances (`-instance=NAME` / `--all`). The admin delete-server dialog can also generate and copy the matching command.
-
-The legacy Shell / PowerShell Agent is no longer maintained. The commands below are only for cleaning up historical Shell / PowerShell installations. Use the script that matches the system script used during the original install. If the current Agent is the Go Agent, use the Go uninstall command above.
-
-| Legacy system script | Uninstall command |
-| --- | --- |
-| Linux / systemd | `curl -sL https://your-worker-domain/install.sh \| bash -s uninstall` |
-| Alpine / OpenRC | `curl -sL https://your-worker-domain/install-alpine.sh \| sh -s uninstall` |
-| OpenWrt / procd | `curl -sL https://your-worker-domain/install-openwrt.sh \| sh -s uninstall` |
-| macOS | `curl -sL https://your-worker-domain/install-mac.sh \| sudo bash -s uninstall` |
-| Synology DSM | `curl -sL https://your-worker-domain/install-synology.sh \| bash -s uninstall` |
-
-Legacy Windows PowerShell Agent:
-
-```powershell
-irm https://your-worker-domain/cf-server-monitor.ps1 -OutFile cf-server-monitor.ps1
-powershell -ExecutionPolicy Bypass -File .\cf-server-monitor.ps1 uninstall
-```
-
-Go and legacy Shell / PowerShell uninstallers only remove the services and files they created. If you switched from Shell / PowerShell to Go, or the other way around, run the matching uninstaller for each version to avoid leftover services, scheduled tasks, or configuration files.
-
-### Database Maintenance
-
-Admin -> Database Management provides:
-
-- Upgrade database: add missing fields and indexes without deleting existing data.
-- Clear history: delete monitoring history while keeping servers and site settings.
-
-After upgrading from older versions to versions with GPU, disk IO, packet loss, or new history structures, run database upgrade first if the UI reports missing fields, then upgrade the Agent.
-
-### Cron Jobs
-
-`wrangler.toml` registers only `*/1 * * * *` for offline and resource checks. At UTC minute zero, `src/worker.js` also dispatches maintenance and expiration checks using the scheduled time. Do not add a second hourly trigger.
-
-## Local Development
-
-### Requirements
-
-- Node.js 22.13+
-- npm
-- Wrangler 4
-
-### Commands
-
-```bash
-# Install dependencies and prepare local assets
+git clone https://github.com/fengzaixing401/CFSM-Plus.git
+cd CFSM-Plus
 npm ci
 npm run build:frontend
+```
 
-# Start local Worker, default https://localhost:8787
+Set a random, local-only `API_SECRET` in `.dev.vars` at the project root, then start the Worker:
+
+```bash
 npm run dev
-
-# Start frontend-only Vite dev server, default http://localhost:5173
-npm run dev:frontend
-
-# Run the full test suite and rebuild the frontend
-npm run build:workers
-
-# With Wrangler authenticated, read production bindings and dry-run without uploading
-npm run deploy:workers -- --dry-run
-
-# Test history queries
-npm run test:history-query
-
-# Test Agent config delivery
-npm run test:agent-config
 ```
 
-Before starting the local Worker, set `API_SECRET` to a random local-only value in the ignored `.dev.vars` file. Never reuse the production secret.
+Visit `https://localhost:8787/api/config` to initialize local D1, then open `https://localhost:8787/admin`. To try the dashboard without a server, follow the [sample data guide](./test/README.md). **The sample SQL drops and recreates tables. Use a disposable local database only.**
 
-### Mock Data
-
-Initialize the local schema via `https://localhost:8787/api/config` and stop the dev server before importing data.
-
-```bash
-node test/generate-sql.js
-npx wrangler d1 execute DB --local --file=test/mock-data.sql
-```
-
-See [test/README.md](test/README.md) for more local testing notes.
-
-### Cron Jobs
-
-```
-https://localhost:8787/cdn-cgi/handler/scheduled?cron=*/1+*+*+*+* // Detect offline nodes/resource alerts every minute
-https://localhost:8787/cdn-cgi/handler/scheduled?cron=0+*+*+*+* // Run hourly combined tasks
-https://localhost:8787/cdn-cgi/handler/scheduled?cron=0+0+*+*+0 // Weekly maintenance tasks
-https://localhost:8787/cdn-cgi/handler/scheduled?cron=0+12+*+*+* // Daily maintenance tasks (for testing)
-```
-
-### API Check
-
-With the local server running via `npm run dev -- --local-protocol http`:
-
-```bash
-node --env-file=.dev.vars test/api-check.js --base-url=http://localhost:8787
-node test/api-check.js --help
-```
-
-See [API.md](API.md) for the complete API reference.
-
-## Project Structure
-
-```text
-CF-Server-Monitor/
-├── public/                  # Install scripts, OS icons, flags, static assets
-├── scripts/                 # Build scripts, GitHub Pages build, iOS widget
-├── src/
-│   ├── database/            # D1 schema, indexes, migrations
-│   ├── durable/             # Durable Object realtime broadcast
-│   ├── frontend/            # Vue 3 dashboard and admin panel
-│   ├── handlers/            # Worker route handlers
-│   ├── middleware/          # Auth middleware
-│   ├── services/            # Notification service
-│   ├── shared/              # Shared constants for frontend and Worker (language list, etc.)
-│   └── utils/               # Cache, CORS, CSP, metrics, version helpers
-├── test/                    # Local tests and mock data tools
-├── API.md                   # REST / WebSocket API reference
-├── theme-develop.md         # Third-party theme development
-├── theme-ai-prompt.md       # Theme development AI prompt (paste into AI)
-├── wrangler.toml            # Shared by local development and Workers Builds
-└── version.json             # Worker / Agent versions
-```
+| Command | Purpose |
+| --- | --- |
+| `npm run dev:frontend` | Start the standalone Vite frontend |
+| `npm test` | Run the base tests |
+| `npm run test:ops` | Test operations, file transfers and MCP |
+| `npm run test:all` | Run the full test suite |
+| `npm run build:workers` | Run all tests and build the frontend without deploying |
 
 ## FAQ
 
-### `API_SECRET is required` after deployment
+### Do I need SSH for monitoring?
 
-Check that `API_SECRET` is a runtime Secret on the active version of `cfsm-plus`, not a build variable. If missing, restore it under Variables and Secrets before retrying the build.
+No. The Agent reports outbound. Set `OPS_ENABLED=false` to disable operations. To query metrics over MCP, leave MCP enabled and grant read-only monitoring access only.
 
-### Agent installed but no data appears
+### Why does the Worker return `API_SECRET is required`?
 
-First make sure the server can reach the Worker URL. To enable debug logs, append `-debug=1` to the install parameters. Log commands vary by system, so refer to the matching status and log instructions in the [cfsm-agent documentation](https://github.com/huilang-me/cfsm-agent).
+Check that the target Worker's active version has the runtime Secret. A build variable does not replace a runtime Secret.
 
-Remove the debug parameter and reinstall after troubleshooting to avoid excessive logs.
+### Why can MCP status differ from a live chart?
 
-### How do I change `API_SECRET`?
+`host_status` reads the latest Agent sample stored in D1. The frontend may receive more frequent WebSocket updates. Online monitoring status does not guarantee SSH reachability.
 
-Update the runtime Secret `API_SECRET` in Cloudflare. Confirm that the new version is active, then copy and run the updated install command on every server.
+## Version notes
 
-### Is the D1 free quota enough?
+**[v2.9.0](./version.json)** builds on upstream `2.8.8 Beta3` with WebSSH, SFTP, managed SSH credentials, per-host MCP grants, auditing, permanent tokens and client configuration export. This version identifies CFSM Plus; the monitoring Agent is released separately.
 
-The default 60-second reporting interval is designed for roughly 60+ servers. Increasing the interval to 120 seconds reduces writes further. Reads mainly come from frontend visits and history queries; caching, sampling, and login restrictions reduce usage. Always check the current Cloudflare dashboard for actual quota numbers.
+## Documentation
 
-### Background image does not show
-
-This is usually caused by CSP blocking third-party image resources. Open Admin -> Appearance -> CSP Static Domains Whitelist and add the origin of the background image domain. For example, if the image URL is `https://cdn.example.com/path/bg.webp`, enter only `https://cdn.example.com`.
-
-If the image URL redirects or goes through a CDN redirect, open the browser developer tools, check the final image URL that is actually loaded, and add that final domain to the allowlist. Save the settings and refresh the page.
-
-### I forgot the admin password
-
-If you registered a passkey, use it to sign in and change the password in the admin panel. Otherwise, contact the Worker owner for recovery. Do not write a public example password hash into D1.
-
-### Domains not hosted on Cloudflare cannot be bound
-
-You can implement reverse proxying by deploying the [CFSM-PROXY](https://github.com/huilang-me/CFSM-PROXY) Pages project, allowing you to bind domains that are not hosted on Cloudflare.
-
-### Servers in mainland China cannot report
-
-Binding a custom probe domain to the Worker is recommended. If needed, you can temporarily map the probe domain to a reachable Cloudflare CDN IP in hosts:
-
-```bash
-echo <CF_CDN_IP> <your-probe-domain> | sudo tee -a /etc/hosts
-```
-
-If you are using [CFSM-PROXY](https://github.com/huilang-me/CFSM-PROXY), please manually change the `url` parameter in the installation command to the bound domain.
-
-### Ping values are abnormal or always 1
-
-Check whether the server uses a proxy. On OpenWrt or router systems, some proxy plugins may affect latency tests. Disable the proxy or try another transparent proxy setup and test again.
-
-### Map region display
-
-The frontend may display Hong Kong, Macao, Taiwan, and country/region information side by side. The map follows the standard map reviewed by China's Ministry of Natural Resources, review number GS(2023)2767.
-
-## Screenshots
-
-<details>
-<summary>Dark Theme</summary>
-
-![Dashboard dark](https://github.com/user-attachments/assets/4e6a5db4-65d3-4d40-91b9-9e46ee140d0d)
-![Dashboard dark detail](https://github.com/user-attachments/assets/c10a1376-3d4c-4a58-8d3b-dc904b30f174)
-![Server detail dark](https://github.com/user-attachments/assets/a9c1aefd-42f7-4805-aa42-bbe9e58aed59)
-![Admin dark](https://github.com/user-attachments/assets/527bcf04-3124-4f1c-b052-451bccae961d)
-![Map dark](https://github.com/user-attachments/assets/ac6f6fbb-b9fb-45cd-93e5-ca08bbad9ecb)
-![Theme dark](https://github.com/user-attachments/assets/b5436816-54bd-4512-a65c-bf963fd4874c)
-![Table dark](https://github.com/user-attachments/assets/ba0d3605-ef64-4be1-884b-9506f20277a8)
-![Mobile dark](https://github.com/user-attachments/assets/197767cc-028b-4ec1-b41f-5cadc2b25629)
-
-</details>
-
-<details>
-<summary>Light Theme</summary>
-
-![Dashboard light](https://github.com/user-attachments/assets/8d310095-2b93-40f3-b762-323fbe6595f6)
-![Server detail light](https://github.com/user-attachments/assets/bfa48a70-5379-495f-8599-fc9bf49c4801)
-![Admin light](https://github.com/user-attachments/assets/e100d984-3165-4f38-948a-625249b4600a)
-![Map light](https://github.com/user-attachments/assets/7d266ff3-0db7-477b-8029-c76e42298002)
-
-</details>
-
-## Related Docs
-
-- [API.md](API.md): REST API, WebSocket, auth, error codes, and data structures
-- [docs/operations.md](docs/operations.md): WebSSH, SFTP, MCP grants, client config export, and security notes
-- [cfsm-agent](https://github.com/huilang-me/cfsm-agent): Go Agent configuration, upgrade, logs, and troubleshooting
-- [theme-develop.md](theme-develop.md): Third-party theme development
-- [theme-ai-prompt.md](theme-ai-prompt.md): Theme development AI prompt — paste it into an AI assistant to build themes that follow project rules
-- [test/README.md](test/README.md): Local mock data and testing workflow
-
-## Community
-
-- Telegram group: <https://t.me/cfServerMonitor>
-- Live demo: <https://demo.huilang.me/>
-
-## Support
-
-If this project is helpful to you, you can support future maintenance through the options below.
-
-<p>
-  <img src="./donate/wechat-reward.jpg" alt="WeChat appreciation code" width="215">
-</p>
-
-- WeChat appreciation: scan the QR code
+| Task | Reference |
+| --- | --- |
+| Install, update or troubleshoot an Agent | [cfsm-agent](https://github.com/huilang-me/cfsm-agent) |
+| Manage SSH, files and MCP grants | [Operations guide](./docs/operations.md) |
+| Integrate REST APIs and WebSocket | [API reference](./API.md) |
+| Customize the dashboard | [Theme development](./theme-develop.md) · [AI prompt for themes](./theme-ai-prompt.md) |
+| Generate sample data and verify behavior | [Local testing](./test/README.md) |
 
 ## Credits
 
-- [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor): upstream project this fork is based on; developed under its MIT license.
-- [CloudSSH](https://github.com/newbietan/CloudSSH): SSH session module dependency (pinned commit documented in [Operations and MCP](docs/operations.md)); its Apache-2.0 license and NOTICE are preserved.
-- [OneSSH](https://github.com/Lynricsy/OneSSH): reference for MCP operations tool semantics; no Go source code was copied, and this project does not claim full compatibility.
-- [CF-Server-Monitor-Pro](https://github.com/a63414262/CF-Server-Monitor-Pro)
-- [Cloudflare Workers](https://workers.cloudflare.com/)
-- [Vue 3](https://vuejs.org/)
-- [Vite](https://vite.dev/)
-- [Chart.js](https://www.chartjs.org/)
-- [Leaflet](https://leafletjs.com/)
-- Thanks to the [NodeSeek](https://www.nodeseek.com/post-763025-1) and [LINUX DO](https://linux.do/) communities for support and promotion
-- [Hong Kong Chauffeur](https://hkchauffeur.com/)
+- [CF-Server-Monitor](https://github.com/huilang-me/CF-Server-Monitor): the upstream project behind the monitoring UI, Agent integration, history storage and real-time broadcasts.
+- [CloudSSH](https://github.com/newbietan/CloudSSH): the SSH session module used directly by this project. See the [operations guide](./docs/operations.md) for the pinned revision.
+- [OneSSH](https://github.com/Lynricsy/OneSSH): design reference for the MCP tools. CFSM Plus does not copy its Go source or claim full compatibility.
+- Thanks also to [CF-Server-Monitor-Pro](https://github.com/a63414262/CF-Server-Monitor-Pro), acknowledged by upstream, and to [Cloudflare Workers](https://workers.cloudflare.com/), [Vue](https://vuejs.org/), [Vite](https://vite.dev/), [Chart.js](https://www.chartjs.org/) and [Leaflet](https://leafletjs.com/).
 
 ## License
 
-MIT License
+This project retains the upstream copyright notice under the [MIT License](./LICENSE). The CloudSSH module retains its [Apache-2.0 license](./public/licenses/cloudssh/LICENSE.txt) and [NOTICE](./public/licenses/cloudssh/NOTICE.txt).
