@@ -9,6 +9,7 @@ import { validTarget } from './terminal.js';
 import { invalidateHost, terminalRequest } from './binding.js';
 
 const cookieName = '__Host-cfsm_ops';
+const permanentTokenExpiry = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
 const sessionCookie = (key) =>
   `${cookieName}=${key}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${key ? 1800 : 0}`;
 const cookieKey = (req) =>
@@ -70,15 +71,14 @@ export async function endOpsSession(req, env) {
   return sessionCookie('');
 }
 
-async function issue(env, { name, servers, days, permissions = [] }) {
+async function issue(env, { name, servers, days, permanent = false, permissions = [] }) {
   const db = env.DB;
   if (
     typeof name !== 'string' ||
     !name.trim() ||
     name.length > 64 ||
-    !Number.isInteger(days) ||
-    days < 1 ||
-    days > 90 ||
+    typeof permanent !== 'boolean' ||
+    (!permanent && (!Number.isInteger(days) || days < 1 || days > 90)) ||
     !Array.isArray(servers) ||
     servers.length > 32 ||
     !servers.length ||
@@ -93,11 +93,12 @@ async function issue(env, { name, servers, days, permissions = [] }) {
   if (count.n !== servers.length) return deny(400, 'invalid_grant');
   if (!(await checkPermissions(env, servers, permissions))) return deny(400, 'invalid_permissions');
   const token = 'cfsm_' + randomKey(),
-    id = crypto.randomUUID();
+    id = crypto.randomUUID(),
+    expires = permanent ? permanentTokenExpiry : Date.now() + days * 86400000;
   await db.batch([
     db
       .prepare('INSERT INTO ops_tokens VALUES (?,?,?,?,NULL)')
-      .bind(id, name.trim(), await digest(token), Date.now() + days * 86400000),
+      .bind(id, name.trim(), await digest(token), expires),
     ...servers.map((server) => db.prepare('INSERT INTO ops_grants VALUES (?,?)').bind(id, server)),
     ...permissions.map((p) => db.prepare('INSERT INTO ops_ssh_grants(token,server,version,scopes) VALUES (?,?,?,?)')
       .bind(id, p.server, p.version, JSON.stringify(p.scopes))),
@@ -120,7 +121,7 @@ async function manage(env, path, data, session, runtime, signal) {
     return reply({
       hosts: hosts.results,
       vaultReady: vaultReady(env),
-      tokens: tokens.results.map((t) => ({ ...t, permissions: permissions.results
+      tokens: tokens.results.map((t) => ({ ...t, permanent: t.expires === permanentTokenExpiry, permissions: permissions.results
         .filter((p) => p.token === t.id).map((p) => ({ server: p.server, scopes: JSON.parse(p.scopes) })) })),
       events: events.results,
       expires: session.expires,

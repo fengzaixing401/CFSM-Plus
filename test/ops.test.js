@@ -359,6 +359,23 @@ test('MCP scopes tools, metrics, counts and lifecycle to grants, never to names'
   assert.equal((await rpc('tools/list', {}, { Authorization: `Bearer ${next.token}` })).status, 401);
 });
 
+test('permanent MCP grants stay authenticated and are explicitly marked in admin state', async (t) => {
+  const { post, openSession } = await fixture(t);
+  await openSession();
+  const issued = await post('/ops/issue', { name: 'long-lived', servers: [a], permanent: true });
+  assert.equal(issued.status, 200);
+  const { id, token } = await issued.json();
+  const state = await (await post('/ops/state')).json();
+  assert.equal(state.tokens.find((entry) => entry.id === id).permanent, true);
+  const response = await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, {
+    Cookie: '',
+    Authorization: `Bearer ${token}`,
+  });
+  assert.equal(response.status, 200);
+  const invalid = await post('/ops/issue', { name: 'bad', servers: [a], permanent: 'true' });
+  assert.equal(invalid.status, 400);
+});
+
 // Exercise the real HTTP router, MCP SDK, D1 constraints and encryption without
 // contacting any external machine. The SSH transport is injected by worker.js.
 test('managed SSH pins on success only, reuses encrypted logins and restricts each MCP tool by host/version', async (t) => {

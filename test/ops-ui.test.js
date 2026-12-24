@@ -7,8 +7,35 @@ import { buildSync } from 'esbuild';
 import { compileScript, parse } from 'vue/compiler-sfc';
 import { createRenderer, h, nextTick } from 'vue';
 import { serveFrontend } from '../src/handlers/frontend.js';
+import { buildMcpConfig, mcpConfigFilename } from '../src/frontend/utils/mcpConfig.js';
 
 const file = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+test('ops panel exposes portable JSON and Codex TOML MCP configs for agent import', () => {
+  const panel = file('src/frontend/views/admin/components/OpsPanel.vue');
+  assert.match(panel, /通用 JSON/);
+  assert.match(panel, /Codex TOML/);
+  assert.match(panel, /下载配置/);
+  assert.match(panel, /buildMcpConfig/);
+  assert.match(panel, /v-model="permanent"/);
+  assert.match(panel, /永久有效（需手动撤销）/);
+});
+
+test('agent import config contains the MCP endpoint and bearer header in JSON and Codex TOML', () => {
+  const endpoint = 'https://cfsm.example.org/mcp';
+  const token = 'cfsm_example_secret';
+  assert.deepEqual(JSON.parse(buildMcpConfig('json', endpoint, token)), {
+    mcpServers: {
+      cfsm: { type: 'http', url: endpoint, headers: { Authorization: `Bearer ${token}` } },
+    },
+  });
+  assert.equal(
+    buildMcpConfig('toml', endpoint, token),
+    `[mcp_servers.cfsm]\nurl = "${endpoint}"\nhttp_headers = { Authorization = "Bearer ${token}" }\n`
+  );
+  assert.equal(mcpConfigFilename('json'), 'cfsm-mcp.json');
+  assert.equal(mcpConfigFilename('toml'), 'cfsm-mcp.toml');
+});
+
 test('SFTP is lazy-loaded in the trusted panel with no HTML preview or local storage', () => {
   const base = 'src/frontend/views/admin/components/';
   const panel = file(base + 'OpsPanel.vue');

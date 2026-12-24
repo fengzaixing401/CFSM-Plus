@@ -88,8 +88,10 @@
               <label
                 >客户端名称<input required maxlength="64" v-model.trim="name" placeholder="例如：日常巡检"
               /></label>
-              <label>有效天数<input type="number" required min="1" max="90" v-model.number="days" /></label>
+              <label>有效天数<input type="number" :required="!permanent" :disabled="busy || permanent" min="1" max="90" v-model.number="days" /></label>
+              <label class="choice"><input type="checkbox" v-model="permanent" :disabled="busy" />永久有效</label>
             </div>
+            <small v-if="permanent">永久令牌不会自动过期，请仅用于可信 Agent，并在不再使用时手动撤销。</small>
             <fieldset>
               <legend>授权主机（{{ grants.length }} / 32）</legend>
               <p v-if="!servers.length">请先在 CFSM 添加服务器。</p>
@@ -112,10 +114,17 @@
             <button class="btn btn-green" :disabled="busy || !grants.length">{{ permissions.length ? '签发运维令牌' : '签发只读令牌' }}</button>
           </form>
           <div v-else class="issued">
-            <p>仅显示一次。请将配置保存到客户端私有配置中。</p>
+            <p>仅显示一次。选择 Agent 配置格式后可复制或下载；配置含完整令牌，请保存到私有配置中，不要分享。</p>
+            <label>Agent 配置格式
+              <select v-model="clientFormat">
+                <option value="json">通用 JSON（mcpServers）</option>
+                <option value="toml">Codex TOML（mcp_servers）</option>
+              </select>
+            </label>
             <textarea readonly rows="7" :value="clientConfig" aria-label="MCP 客户端配置" />
             <div class="row">
               <button class="btn" @click="copyConfig">{{ copied ? '已复制' : '复制配置' }}</button>
+              <button class="btn" @click="downloadConfig">下载配置</button>
               <button class="btn" @click="forgetToken">已保存，隐藏令牌</button>
             </div>
           </div>
@@ -125,7 +134,7 @@
             <div>
               <strong>{{ item.name }}</strong> ·
               {{
-                item.revoked ? '已撤销' : item.expires <= Date.now() ? '已过期' : `到期 ${date(item.expires)}`
+                item.revoked ? '已撤销' : item.permanent ? '永久有效（需手动撤销）' : item.expires <= Date.now() ? '已过期' : `到期 ${date(item.expires)}`
               }}
               <small>监控：{{ item.scope || '无授权主机' }}</small>
               <small v-for="p in item.permissions" :key="p.server">{{ p.server }}：{{ p.scopes.map(s => scopeLabels[s]).join('、') }}</small>
@@ -155,6 +164,7 @@
 <script setup>
 import { computed, defineAsyncComponent, onUnmounted, ref } from 'vue'
 import { copyTextToClipboard } from '../../../utils/clipboard.js'
+import { buildMcpConfig, mcpConfigFilename } from '../../../utils/mcpConfig.js'
 
 const OpsTerminal = defineAsyncComponent(() => import('./OpsTerminal.vue'))
 const OpsFiles = defineAsyncComponent(() => import('./OpsFiles.vue'))
@@ -171,9 +181,11 @@ const active = ref(false),
   form = ref({})
 const name = ref(''),
   days = ref(30),
+  permanent = ref(false),
   grants = ref([]),
   issued = ref(''),
-  copied = ref(false)
+  copied = ref(false),
+  clientFormat = ref('json')
 const empty = () => ({ hosts: [], tokens: [], events: [] })
 const state = ref(empty())
 const selected = computed(() => props.servers.find((s) => s.id === serverId.value))
@@ -194,23 +206,14 @@ function toggle(id, key, enabled) {
 const permissions = computed(() => grants.value.filter(id => savedHost(id) && rights.value[id]?.length)
   .map(server => ({ server, version: savedHost(server).version, scopes: rights.value[server] })))
 const endpoint = location.origin + '/mcp'
-const clientConfig = computed(() =>
-  JSON.stringify(
-    {
-      mcpServers: {
-        cfsm: { type: 'http', url: endpoint, headers: { Authorization: `Bearer ${issued.value}` } },
-      },
-    },
-    null,
-    2
-  )
-)
+const clientConfig = computed(() => buildMcpConfig(clientFormat.value, endpoint, issued.value))
 const date = (timestamp) => (timestamp ? new Date(Number(timestamp)).toLocaleString() : '暂无数据')
 let timer,
   generation = 0
 function forgetToken() {
   issued.value = ''
   copied.value = false
+  clientFormat.value = 'json'
 }
 function clear() {
   generation++
@@ -223,6 +226,7 @@ function clear() {
   csrf.value = ''
   state.value = empty()
   grants.value = []
+  permanent.value = false
   rights.value = Object.create(null)
   if (secret.value) secret.value.value = ''
   form.value = {}
@@ -355,15 +359,18 @@ const remove = () =>
   })
 const issue = () =>
   run(async () => {
+    if (permanent.value && !confirm('此令牌不会自动过期，必须手动撤销。确认签发永久令牌？')) return
     const elevated = permissions.value
     if (elevated.length && !confirm('确认授权以下主机？命令执行具有远端账号的完整权限。\n' +
       elevated.map(p => p.server + '：' + p.scopes.map(s => scopeLabels[s]).join('、')).join('\n'))) return
     issued.value = (
-      await request('issue', { name: name.value, days: days.value, servers: grants.value, permissions: elevated })
+      await request('issue', { name: name.value, days: days.value, permanent: permanent.value, servers: grants.value, permissions: elevated })
     ).token
     rights.value = Object.create(null)
     grants.value = []
     name.value = ''
+    permanent.value = false
+    days.value = 30
     await refresh()
   })
 const revoke = (item) =>
@@ -376,6 +383,17 @@ const revoke = (item) =>
   })
 const copyConfig = async () => {
   copied.value = await copyTextToClipboard(clientConfig.value)
+}
+const downloadConfig = () => {
+  const blob = new Blob([clientConfig.value], {
+    type: clientFormat.value === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8',
+  })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = mcpConfigFilename(clientFormat.value)
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 </script>
 
